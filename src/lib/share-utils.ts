@@ -1,5 +1,6 @@
 import { Product, Catalog } from '../types';
 import { roundPrice, getImageUrl } from './utils';
+import { createWatermarkedImageBlob } from './image-watermark';
 
 export function formatSharePriceMN(price: number): string {
   const safePrice = (typeof price === 'number' && !isNaN(price) && isFinite(price)) ? price : 0;
@@ -110,21 +111,34 @@ export async function shareProductToWhatsApp(
   // Intento de compartir nativo con archivo de imagen si el dispositivo lo soporta (móviles Android/iOS)
   if (typeof navigator !== 'undefined' && navigator.share && photoUrl) {
     try {
-      // Intentar descargar la imagen para convertirla a File
-      const response = await fetch(photoUrl, { mode: 'cors' });
-      if (response.ok) {
-        const blob = await response.blob();
-        const extension = blob.type.split('/')[1] || 'jpg';
-        const file = new File([blob], `producto-${product.id}.${extension}`, { type: blob.type });
+      const rawPhotoUrl = product.photos?.[0] || photoUrl;
+      const watermarkedBlob = catalog?.settings?.logo
+        ? await createWatermarkedImageBlob(rawPhotoUrl, catalog.settings.logo, {
+            maxWidth: 1280,
+            quality: 0.85,
+            mimeType: 'image/jpeg'
+          })
+        : null;
 
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            title: product.name,
-            text: text,
-            files: [file],
-          });
-          return;
+      let file: File | null = null;
+      if (watermarkedBlob) {
+        file = new File([watermarkedBlob], `producto-${product.id}.jpg`, { type: 'image/jpeg' });
+      } else {
+        const response = await fetch(photoUrl, { mode: 'cors' });
+        if (response.ok) {
+          const blob = await response.blob();
+          const extension = blob.type.split('/')[1] || 'jpg';
+          file = new File([blob], `producto-${product.id}.${extension}`, { type: blob.type });
         }
+      }
+
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: product.name,
+          text: text,
+          files: [file],
+        });
+        return;
       }
     } catch (e: any) {
       // Si el usuario cancela la acción nativa de compartir

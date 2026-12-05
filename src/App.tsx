@@ -62,12 +62,17 @@ import {
   EyeOff,
   AlertCircle,
   AlertTriangle,
-  HelpCircle
+  HelpCircle,
+  FileDown,
+  Loader2,
+  Maximize2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuthStore, useCatalogStore } from './store';
 import { Catalog, Product, Role, User, Order, ProductType, FooterSettings, GlobalSettings, CartItem } from './types';
 import { cn, formatPrice, roundPrice, getOrderCalculations, optimizeImage, getImageUrl, getCloudinaryIconUrl, getStoragePath, getCleanOrderNumber, getNextConsecutiveOrderInfo, getNextConsecutiveProductCode, stripProductMetaTags, parseProductExtraCodes, splitAmountIntoEqualParts, getExpandedProductCodes } from './lib/utils';
+import { generateCatalogPdf } from './lib/catalog-pdf';
+import { downloadProductImageWithWatermark } from './lib/image-watermark';
 import { shareProductToWhatsApp } from './lib/share-utils';
 import { authService, dbService, storageService } from './lib/supabase-service';
 import { getCachedImageUrl, preloadCachedImages } from './lib/image-cache';
@@ -1523,6 +1528,18 @@ const ProductDetailModal = ({
   buttonText?: string
 }) => {
   const [activePhoto, setActivePhoto] = useState(0);
+  const [isFullscreenOpen, setIsFullscreenOpen] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [panPos, setPanPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDownloadingPhoto, setIsDownloadingPhoto] = useState(false);
+  const dragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startY: 0, origX: 0, origY: 0, moved: false });
   const { user } = useAuthStore();
   const isWholesaleActive = catalog?.settings?.sale_type_wholesale !== false;
   const isRetailActive = catalog?.settings?.sale_type_retail !== false;
@@ -1565,8 +1582,50 @@ const ProductDetailModal = ({
     setSelectedPayCurrency(hasRefPrice && isPrimaryUsd ? 'REF' : 'MN');
   }, [product.id, hasRefPrice, isPrimaryUsd]);
 
+  useEffect(() => {
+    setZoomScale(1);
+    setPanPos({ x: 0, y: 0 });
+  }, [activePhoto, isFullscreenOpen]);
+
+  useEffect(() => {
+    if (!isFullscreenOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreenOpen(false);
+      } else if (e.key === 'ArrowLeft' && product.photos.length > 1) {
+        setActivePhoto((prev) => (prev > 0 ? prev - 1 : product.photos.length - 1));
+      } else if (e.key === 'ArrowRight' && product.photos.length > 1) {
+        setActivePhoto((prev) => (prev < product.photos.length - 1 ? prev + 1 : 0));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreenOpen, product.photos.length]);
+
   const handleShareProduct = () => {
     shareProductToWhatsApp(product, catalog);
+  };
+
+  const handleDownloadCurrentPhoto = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const rawPhoto = product.photos?.[activePhoto];
+    if (!rawPhoto || isDownloadingPhoto) return;
+    setIsDownloadingPhoto(true);
+    const toastId = toast.loading('Preparando imagen con marca de agua...');
+    try {
+      const ok = await downloadProductImageWithWatermark(
+        rawPhoto,
+        catalog?.settings?.logo,
+        product.name
+      );
+      if (ok) {
+        toast.success('Imagen descargada', { id: toastId });
+      } else {
+        toast.error('No se pudo descargar la imagen', { id: toastId });
+      }
+    } finally {
+      setIsDownloadingPhoto(false);
+    }
   };
 
   return (
@@ -1600,12 +1659,28 @@ const ProductDetailModal = ({
             </button>
           )}
           {product.photos.length > 0 ? (
-            <div className="h-64 sm:h-80 md:h-full">
+            <div
+              onClick={() => setIsFullscreenOpen(true)}
+              className="h-64 sm:h-80 md:h-full relative cursor-zoom-in"
+              title="Tocar para ver en pantalla completa"
+            >
               <img 
                 src={getImageUrl(product.photos[activePhoto], 'products')} 
                 alt={product.name} 
                 className="w-full h-full object-contain" 
               />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsFullscreenOpen(true);
+                }}
+                className="absolute bottom-3 right-3 z-20 p-2 bg-black/45 hover:bg-black/65 text-white rounded-full shadow-md backdrop-blur-xs transition-all active:scale-90 cursor-pointer"
+                title="Ver en pantalla completa"
+                aria-label="Ver imagen en pantalla completa"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
             </div>
           ) : (
             <div className="w-full h-64 sm:h-80 md:h-full flex items-center justify-center">
@@ -1616,25 +1691,39 @@ const ProductDetailModal = ({
           {product.photos.length > 1 && (
             <>
               <button 
-                onClick={() => setActivePhoto(prev => (prev > 0 ? prev - 1 : product.photos.length - 1))}
-                className="absolute left-4 top-1/2 -translate-y-1/2 p-2 bg-white/50 hover:bg-white rounded-full transition-colors"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActivePhoto(prev => (prev > 0 ? prev - 1 : product.photos.length - 1));
+                }}
+                className="absolute left-4 top-1/2 -translate-y-1/2 z-20 p-2 bg-white/50 hover:bg-white rounded-full transition-colors cursor-pointer"
               >
                 <ChevronLeft className="w-6 h-6" />
               </button>
               <button 
-                onClick={() => setActivePhoto(prev => (prev < product.photos.length - 1 ? prev + 1 : 0))}
-                className="absolute right-4 top-1/2 -translate-y-1/2 p-2 bg-white/50 hover:bg-white rounded-full transition-colors"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActivePhoto(prev => (prev < product.photos.length - 1 ? prev + 1 : 0));
+                }}
+                className="absolute right-4 top-1/2 -translate-y-1/2 z-20 p-2 bg-white/50 hover:bg-white rounded-full transition-colors cursor-pointer"
               >
                 <ChevronRight className="w-6 h-6" />
               </button>
-              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-2">
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex gap-2">
                 {product.photos.map((_, i) => (
-                  <div 
-                    key={i} 
+                  <button
+                    type="button"
+                    key={i}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActivePhoto(i);
+                    }}
                     className={cn(
-                      "w-2 h-2 rounded-full transition-all",
+                      "w-2 h-2 rounded-full transition-all cursor-pointer",
                       i === activePhoto ? "bg-orange-600 w-4" : "bg-gray-400"
                     )} 
+                    aria-label={`Ver foto ${i + 1}`}
                   />
                 ))}
               </div>
@@ -1695,7 +1784,7 @@ const ProductDetailModal = ({
               <div className="flex flex-col sm:flex-row gap-4 mb-6 sm:mb-8">
                 {catalog?.settings?.sale_type_wholesale !== false && (
                   <div className="flex-1 bg-gray-50 p-4 rounded-2xl border border-gray-100">
-                    <p className="text-xs sm:text-sm text-gray-400 font-medium mb-1">Precio Mayorista (min {product.min_wholesale_qty})</p>
+                    <p className="text-xs sm:text-sm text-gray-400 font-medium mb-1">Precio Mayorista</p>
                     {catalogCurrency === 'USD' ? (
                       saleWholesalePrice ? (
                         <div className="flex flex-col">
@@ -2138,6 +2227,186 @@ const ProductDetailModal = ({
           </div>
         </div>
       </motion.div>
+
+      {/* Lightbox Pantalla Completa con Zoom, Calidad WebP Ligera y Marca de Agua del Catálogo */}
+      <AnimatePresence>
+        {isFullscreenOpen && product.photos.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!dragStateRef.current.moved) {
+                setIsFullscreenOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-[300] bg-black/95 backdrop-blur-md flex flex-col items-center justify-center select-none"
+          >
+            {/* Barra Superior de Controles */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full px-3 sm:px-6 py-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/80 to-transparent z-30"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {product.photos.length > 1 && (
+                  <span className="text-xs font-bold text-white/90 bg-white/15 px-2.5 py-1 rounded-full shrink-0">
+                    {activePhoto + 1} / {product.photos.length}
+                  </span>
+                )}
+                <p className="text-xs sm:text-sm font-bold text-white truncate">{product.name}</p>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadCurrentPhoto}
+                  disabled={isDownloadingPhoto}
+                  className="p-2 rounded-full bg-orange-600 hover:bg-orange-500 text-white transition-colors shadow-md disabled:opacity-60 cursor-pointer"
+                  title="Descargar imagen con marca de agua"
+                  aria-label="Descargar imagen"
+                >
+                  {isDownloadingPhoto ? (
+                    <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4 sm:w-5 sm:h-5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreenOpen(false)}
+                  className="p-2 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer ml-1"
+                  title="Cerrar vista completa"
+                  aria-label="Cerrar vista completa"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Contenedor Central de Imagen con Zoom, Pan y Marca de Agua */}
+            <div
+              className="flex-1 w-full relative flex items-center justify-center overflow-hidden p-3 sm:p-8"
+              onWheel={(e) => {
+                e.stopPropagation();
+                const delta = e.deltaY < 0 ? 0.25 : -0.25;
+                setZoomScale((prev) => {
+                  const next = Math.min(3, Math.max(1, Number((prev + delta).toFixed(2))));
+                  if (next === 1) setPanPos({ x: 0, y: 0 });
+                  return next;
+                });
+              }}
+              onPointerDown={(e) => {
+                if (zoomScale <= 1) {
+                  dragStateRef.current.moved = false;
+                  return;
+                }
+                e.stopPropagation();
+                dragStateRef.current = {
+                  active: true,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: panPos.x,
+                  origY: panPos.y,
+                  moved: false
+                };
+              }}
+              onPointerMove={(e) => {
+                if (!dragStateRef.current.active) return;
+                const dx = e.clientX - dragStateRef.current.startX;
+                const dy = e.clientY - dragStateRef.current.startY;
+                if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+                  dragStateRef.current.moved = true;
+                }
+                setPanPos({
+                  x: dragStateRef.current.origX + dx,
+                  y: dragStateRef.current.origY + dy
+                });
+              }}
+              onPointerUp={() => {
+                dragStateRef.current.active = false;
+              }}
+              onPointerCancel={() => {
+                dragStateRef.current.active = false;
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (zoomScale > 1) {
+                    setZoomScale(1);
+                    setPanPos({ x: 0, y: 0 });
+                  } else {
+                    setZoomScale(2.2);
+                  }
+                }}
+                style={{
+                  transform: `translate3d(${panPos.x}px, ${panPos.y}px, 0) scale(${zoomScale})`,
+                  transition: dragStateRef.current.active ? 'none' : 'transform 180ms ease-out'
+                }}
+                className={cn(
+                  "relative max-w-full max-h-full flex items-center justify-center",
+                  zoomScale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"
+                )}
+              >
+                <img
+                  src={getImageUrl(product.photos[activePhoto], { width: 1280, quality: 82, format: 'webp' })}
+                  alt={product.name}
+                  draggable={false}
+                  className="max-w-[94vw] max-h-[82vh] object-contain rounded-lg shadow-2xl"
+                />
+                {catalog?.settings?.logo && (
+                  <img
+                    src={getImageUrl(catalog.settings.logo, { width: 512, quality: 85, format: 'png' })}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    className="pointer-events-none select-none absolute bottom-2 right-2 sm:bottom-3 sm:right-3 w-[12%] max-w-[60px] max-h-[14%] object-contain opacity-60 brightness-90 contrast-115 drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
+                  />
+                )}
+              </div>
+
+              {product.photos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActivePhoto((prev) => (prev > 0 ? prev - 1 : product.photos.length - 1));
+                    }}
+                    className="absolute left-3 sm:left-6 top-1/2 -translate-y-1/2 z-30 p-2.5 sm:p-3 bg-white/15 hover:bg-white/30 text-white rounded-full backdrop-blur-xs transition-colors cursor-pointer"
+                    title="Foto anterior"
+                    aria-label="Foto anterior"
+                  >
+                    <ChevronLeft className="w-6 h-6" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActivePhoto((prev) => (prev < product.photos.length - 1 ? prev + 1 : 0));
+                    }}
+                    className="absolute right-3 sm:right-6 top-1/2 -translate-y-1/2 z-30 p-2.5 sm:p-3 bg-white/15 hover:bg-white/30 text-white rounded-full backdrop-blur-xs transition-colors cursor-pointer"
+                    title="Siguiente foto"
+                    aria-label="Siguiente foto"
+                  >
+                    <ChevronRight className="w-6 h-6" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Ayuda inferior */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="pb-3 px-4 text-center text-[11px] text-white/60"
+            >
+              Doble toque para acercar/alejar • Toca el botón naranja para descargar
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };
@@ -3373,6 +3642,7 @@ const CatalogView = () => {
   const [minRetailPrice, setMinRetailPrice] = useState<number>(0);
   const [maxRetailPrice, setMaxRetailPrice] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'classification' | 'type' | 'alphabetical'>('classification');
+  const [isGeneratingCatalogPdf, setIsGeneratingCatalogPdf] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const { user } = useAuthStore();
   const navigate = useNavigate();
@@ -3947,6 +4217,39 @@ const CatalogView = () => {
     }
   };
 
+  const handleDownloadCatalogPdf = async () => {
+    if (!catalog || isGeneratingCatalogPdf) return;
+    if (finalProducts.length === 0) {
+      toast.info('No hay productos para exportar con los filtros actuales');
+      return;
+    }
+    setIsGeneratingCatalogPdf(true);
+    const loadingToastId = toast.loading('Preparando catálogo en PDF con imágenes de alta calidad...');
+    try {
+      const hasActiveFilters =
+        filterType !== 'all' ||
+        filterClassification !== 'all' ||
+        minPrice > 0 ||
+        maxPrice > 0 ||
+        minRetailPrice > 0 ||
+        maxRetailPrice > 0;
+      await generateCatalogPdf({
+        catalog,
+        products: finalProducts,
+        productTypes,
+        sortBy,
+        hasActiveFilters,
+        searchTerm
+      });
+      toast.success('Catálogo PDF descargado', { id: loadingToastId });
+    } catch (error) {
+      console.error('Error al generar PDF del catálogo:', error);
+      toast.error('Ocurrió un error al generar el PDF del catálogo', { id: loadingToastId });
+    } finally {
+      setIsGeneratingCatalogPdf(false);
+    }
+  };
+
   return (
     <div 
       className="min-h-screen" 
@@ -4192,6 +4495,27 @@ const CatalogView = () => {
             >
               <SortAsc className="w-5 h-5" />
             </button>
+            <button
+              type="button"
+              onClick={handleDownloadCatalogPdf}
+              disabled={isGeneratingCatalogPdf || finalProducts.length === 0}
+              className={cn(
+                "p-2 rounded-xl transition-all",
+                isGeneratingCatalogPdf
+                  ? "bg-orange-600 text-white shadow-lg cursor-wait"
+                  : finalProducts.length === 0
+                    ? "bg-white/40 text-gray-300 cursor-not-allowed"
+                    : "bg-white/50 text-gray-600 hover:bg-white hover:text-orange-600 cursor-pointer"
+              )}
+              title="Descargar Catálogo en PDF (vista actual)"
+              aria-label="Descargar Catálogo en PDF"
+            >
+              {isGeneratingCatalogPdf ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <FileDown className="w-5 h-5" />
+              )}
+            </button>
           </div>
         </div>
 
@@ -4310,7 +4634,10 @@ const CatalogView = () => {
                                 </div>
                               )
                             )}
-                            <p className="text-[8px] font-bold text-orange-600/60 uppercase tracking-tighter leading-none mb-1">Por Mayor</p>
+                            <div className="flex items-center justify-between gap-1 mb-1 leading-none">
+                              <span className="text-[8px] font-bold text-orange-600/60 uppercase tracking-tighter">Por Mayor</span>
+                              <span className="text-[8px] font-bold text-orange-600/80 tracking-tighter">min: {product.min_wholesale_qty || 1}u</span>
+                            </div>
                           </>
                         )}
 
