@@ -37,6 +37,7 @@ export interface CatalogPlanInfo {
   plan_id: string;
   plan_name: string;
   plan_status: 'active' | 'pending' | 'rejected' | 'expired';
+  duration_months?: number;
   max_products: number | null;
   allow_carousel: boolean;
   payment_amount?: number;

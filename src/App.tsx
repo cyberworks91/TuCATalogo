@@ -70,7 +70,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuthStore, useCatalogStore } from './store';
 import { Catalog, Product, Role, User, Order, ProductType, FooterSettings, GlobalSettings, CartItem } from './types';
-import { cn, formatPrice, roundPrice, getOrderCalculations, optimizeImage, getImageUrl, getCloudinaryIconUrl, getStoragePath, getCleanOrderNumber, getNextConsecutiveOrderInfo, getNextConsecutiveProductCode, stripProductMetaTags, parseProductExtraCodes, splitAmountIntoEqualParts, getExpandedProductCodes } from './lib/utils';
+import { cn, formatPrice, roundPrice, getOrderCalculations, optimizeImage, getImageUrl, getCloudinaryIconUrl, getStoragePath, getCleanOrderNumber, getNextConsecutiveOrderInfo, getNextConsecutiveProductCode, stripProductMetaTags, parseProductExtraCodes, splitAmountIntoEqualParts, getExpandedProductCodes, getCatalogActivationInfo } from './lib/utils';
 import { generateCatalogPdf } from './lib/catalog-pdf';
 import { downloadProductImageWithWatermark } from './lib/image-watermark';
 import { shareProductToWhatsApp } from './lib/share-utils';
@@ -386,7 +386,11 @@ export const Navbar = ({
           <ProfileModal onClose={() => setShowProfileModal(false)} />
         )}
         {showUserPlansModal && user && (
-          <UserPlansModal user={user} onClose={() => setShowUserPlansModal(false)} />
+          <UserPlansModal
+            user={user}
+            currentCatalog={catalog}
+            onClose={() => setShowUserPlansModal(false)}
+          />
         )}
       </AnimatePresence>
     </>
@@ -4021,7 +4025,11 @@ const CatalogView = () => {
     }
 
     // Search filter
-    if (searchTerm && !p.name.toLowerCase().includes(searchTerm.toLowerCase()) && !p.description.toLowerCase().includes(searchTerm.toLowerCase())) {
+    if (
+      searchTerm &&
+      !(p.name || '').toLowerCase().includes(searchTerm.toLowerCase()) &&
+      !(p.description || '').toLowerCase().includes(searchTerm.toLowerCase())
+    ) {
       return false;
     }
 
@@ -4217,37 +4225,46 @@ const CatalogView = () => {
     }
   };
 
-  const handleDownloadCatalogPdf = async () => {
+  const handleDownloadCatalogPdf = () => {
     if (!catalog || isGeneratingCatalogPdf) return;
     if (finalProducts.length === 0) {
       toast.info('No hay productos para exportar con los filtros actuales');
       return;
     }
+
+    const snapshotCatalog = catalog;
+    const snapshotProducts = [...finalProducts];
+    const snapshotTypes = [...productTypes];
+    const snapshotSortBy = sortBy;
+    const snapshotSearch = searchTerm;
+    const hasActiveFilters =
+      filterType !== 'all' ||
+      filterClassification !== 'all' ||
+      minPrice > 0 ||
+      maxPrice > 0 ||
+      minRetailPrice > 0 ||
+      maxRetailPrice > 0;
+
     setIsGeneratingCatalogPdf(true);
-    const loadingToastId = toast.loading('Preparando catálogo en PDF con imágenes de alta calidad...');
-    try {
-      const hasActiveFilters =
-        filterType !== 'all' ||
-        filterClassification !== 'all' ||
-        minPrice > 0 ||
-        maxPrice > 0 ||
-        minRetailPrice > 0 ||
-        maxRetailPrice > 0;
-      await generateCatalogPdf({
-        catalog,
-        products: finalProducts,
-        productTypes,
-        sortBy,
-        hasActiveFilters,
-        searchTerm
-      });
-      toast.success('Catálogo PDF descargado', { id: loadingToastId });
-    } catch (error) {
-      console.error('Error al generar PDF del catálogo:', error);
-      toast.error('Ocurrió un error al generar el PDF del catálogo', { id: loadingToastId });
-    } finally {
-      setIsGeneratingCatalogPdf(false);
-    }
+    toast.info('Descargando PDF del catálogo', { duration: 2500 });
+
+    void (async () => {
+      try {
+        await generateCatalogPdf({
+          catalog: snapshotCatalog,
+          products: snapshotProducts,
+          productTypes: snapshotTypes,
+          sortBy: snapshotSortBy,
+          hasActiveFilters,
+          searchTerm: snapshotSearch
+        });
+      } catch (error) {
+        console.error('Error al generar PDF del catálogo:', error);
+        toast.error('Ocurrió un error al generar el PDF del catálogo');
+      } finally {
+        setIsGeneratingCatalogPdf(false);
+      }
+    })();
   };
 
   return (
@@ -6579,12 +6596,32 @@ const UserModal = ({
 
 const CatalogAdmin = () => {
   const { slug } = useParams();
+  const decodedSlug = slug ? decodeURIComponent(slug) : '';
   const { currentCatalog, setCurrentCatalog } = useCatalogStore();
   const [catalog, setCatalog] = useState<Catalog | null>(() => {
-    return (currentCatalog?.slug === slug || currentCatalog?.id === slug) ? currentCatalog : null;
+    if (currentCatalog && (currentCatalog.slug === decodedSlug || currentCatalog.id === decodedSlug)) {
+      return currentCatalog;
+    }
+    return decodedSlug ? getCachedCatalog(decodedSlug) : null;
   });
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loadingProducts, setLoadingProducts] = useState<boolean>(true);
+  const [products, setProducts] = useState<Product[]>(() => {
+    const cachedBySlug = decodedSlug ? getCachedCatalogProducts(decodedSlug) : null;
+    if (cachedBySlug && cachedBySlug.length > 0) return cachedBySlug;
+    if (currentCatalog?.id) {
+      const cachedById = getCachedCatalogProducts(currentCatalog.id);
+      if (cachedById && cachedById.length > 0) return cachedById;
+    }
+    return [];
+  });
+  const [loadingProducts, setLoadingProducts] = useState<boolean>(() => {
+    const cachedBySlug = decodedSlug ? getCachedCatalogProducts(decodedSlug) : null;
+    if (cachedBySlug && cachedBySlug.length > 0) return false;
+    if (currentCatalog?.id) {
+      const cachedById = getCachedCatalogProducts(currentCatalog.id);
+      if (cachedById && cachedById.length > 0) return false;
+    }
+    return true;
+  });
   const [productsLoadError, setProductsLoadError] = useState<boolean>(false);
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -6603,6 +6640,9 @@ const CatalogAdmin = () => {
   const [catalogDeletionReason, setCatalogDeletionReason] = useState('');
   const [isSubmittingDeletion, setIsSubmittingDeletion] = useState(false);
   const [currencyOptionInfo, setCurrencyOptionInfo] = useState<{ title: string; description: string } | null>(null);
+  const [showExpiredCatalogModal, setShowExpiredCatalogModal] = useState(false);
+  const [showCatalogPlansModal, setShowCatalogPlansModal] = useState(false);
+  const [plansInitialCatalog, setPlansInitialCatalog] = useState<Catalog | null>(null);
   const { user: authUser } = useAuthStore();
   const navigate = useNavigate();
 
@@ -6902,60 +6942,75 @@ const CatalogAdmin = () => {
 
   const refreshData = async (isInitial = false) => {
     if (!catalog?.id) return;
-    if (isInitial) setLoadingProducts(true);
+    if (isInitial && products.length === 0) {
+      setLoadingProducts(true);
+    }
     setProductsLoadError(false);
 
-    try {
-      const [productsData, usersData, ordersData] = await Promise.all([
-        dbService.getProducts(catalog.id),
-        dbService.getUsers(catalog.id).catch(() => []),
-        dbService.getOrders(catalog.id).catch(() => [])
-      ]);
+    const targetCatalogId = catalog.id;
+    const targetSlug = catalog.slug || decodedSlug;
 
-      if (Array.isArray(productsData)) {
-        // Auto-deactivate products out of stock for more than 14 days
-        const now = new Date();
-        const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-        
-        const productsToDeactivate = productsData.filter(p => 
-          p.is_active && 
-          p.classification === 'out' && 
-          p.out_of_stock_at && 
-          new Date(p.out_of_stock_at) < fourteenDaysAgo
-        );
+    // Cargar productos de inmediato sin esperar a usuarios ni pedidos
+    const productsPromise = dbService.getProducts(targetCatalogId)
+      .then((productsData) => {
+        if (Array.isArray(productsData)) {
+          const now = new Date();
+          const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
 
-        if (productsToDeactivate.length > 0) {
-          await Promise.all(productsToDeactivate.map(p => 
-            dbService.updateProduct(p.id, { is_active: false })
-          ));
-          // Re-fetch if we updated anything
-          const updatedProducts = await dbService.getProducts(catalog.id);
-          if (Array.isArray(updatedProducts)) {
-            setProducts(updatedProducts);
+          const productsToDeactivate = productsData.filter(p =>
+            p.is_active &&
+            p.classification === 'out' &&
+            p.out_of_stock_at &&
+            new Date(p.out_of_stock_at) < fourteenDaysAgo
+          );
+
+          const finalList = productsToDeactivate.length > 0
+            ? productsData.map(p =>
+                productsToDeactivate.some(d => d.id === p.id)
+                  ? { ...p, is_active: false }
+                  : p
+              )
+            : productsData;
+
+          setProducts(finalList);
+          if (targetSlug) {
+            saveCachedCatalogProducts(targetCatalogId, targetSlug, finalList);
           }
-        } else {
-          setProducts(productsData);
+
+          if (productsToDeactivate.length > 0) {
+            // Desactivar en segundo plano sin bloquear la UI
+            void Promise.all(
+              productsToDeactivate.map(p => dbService.updateProduct(p.id, { is_active: false }))
+            ).catch(() => {});
+          }
+        } else if (products.length === 0) {
+          setProductsLoadError(true);
         }
-      } else {
+      })
+      .catch((error) => {
+        console.warn('Error al cargar productos en panel administrativo:', error);
         if (products.length === 0) {
           setProductsLoadError(true);
         }
-      }
+      })
+      .finally(() => {
+        setLoadingProducts(false);
+      });
 
-      if (Array.isArray(usersData)) {
-        setUsers(usersData);
-      }
-      if (Array.isArray(ordersData)) {
-        setOrders(ordersData);
-      }
-    } catch (error) {
-      console.warn('Error al cargar datos en panel administrativo:', error);
-      if (products.length === 0) {
-        setProductsLoadError(true);
-      }
-    } finally {
-      setLoadingProducts(false);
-    }
+    // Cargar usuarios y pedidos en paralelo sin frenar la tabla de productos
+    const usersPromise = dbService.getUsers(targetCatalogId)
+      .then((usersData) => {
+        if (Array.isArray(usersData)) setUsers(usersData);
+      })
+      .catch(() => {});
+
+    const ordersPromise = dbService.getOrders(targetCatalogId)
+      .then((ordersData) => {
+        if (Array.isArray(ordersData)) setOrders(ordersData);
+      })
+      .catch(() => {});
+
+    await Promise.all([productsPromise, usersPromise, ordersPromise]);
   };
 
   const refreshOrdersOnly = async () => {
@@ -7008,6 +7063,11 @@ const CatalogAdmin = () => {
   const importFromCSV = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !catalog) return;
+    if (getCatalogActivationInfo(catalog).isExpired) {
+      e.target.value = '';
+      setShowExpiredCatalogModal(true);
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (event) => {
@@ -7066,15 +7126,16 @@ const CatalogAdmin = () => {
   };
 
   useEffect(() => {
-    if (slug) {
-      dbService.getCatalogBySlug(slug).then(found => {
+    if (decodedSlug) {
+      dbService.getCatalogBySlug(decodedSlug).then(found => {
         if (found) {
           setCatalog(found);
           setCurrentCatalog(found);
+          saveCachedCatalog(decodedSlug, found);
         }
       });
     }
-  }, [slug, setCurrentCatalog]);
+  }, [decodedSlug, setCurrentCatalog]);
 
   useEffect(() => {
     if (catalog?.id) {
@@ -7196,12 +7257,45 @@ const CatalogAdmin = () => {
     }
   };
 
+  const catalogActivation = getCatalogActivationInfo(catalog);
+  const isCatalogExpired = catalogActivation.isExpired;
+
   return (
     <div className="min-h-screen bg-gray-50">
       <Navbar catalog={catalog} />
       <div className="max-w-7xl mx-auto p-4 sm:p-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-8 gap-4">
           <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 truncate">Panel de Control: {catalog.name}</h2>
+          {authUser && (
+            <button
+              type="button"
+              onClick={() => {
+                setPlansInitialCatalog(null);
+                setShowCatalogPlansModal(true);
+              }}
+              className={cn(
+                "inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border transition-all shrink-0 self-start sm:self-auto shadow-xs cursor-pointer",
+                isCatalogExpired
+                  ? "bg-red-50 text-red-700 border-red-200 hover:bg-red-100"
+                  : catalogActivation.isExpiringSoon
+                    ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                    : "bg-white text-gray-700 border-gray-200 hover:border-orange-300 hover:text-orange-600"
+              )}
+            >
+              {isCatalogExpired ? (
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              ) : (
+                <Sparkles className="w-4 h-4 text-orange-600 shrink-0" />
+              )}
+              <span>
+                {isCatalogExpired
+                  ? `Activación vencida (${catalogActivation.timeLabel}) • Activar Plan`
+                  : catalogActivation.hasExpiryDate
+                    ? `Plan Activo • ${catalogActivation.timeLabel}`
+                    : `Planes y Vigencia`}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-col gap-6 mb-8">
@@ -7312,7 +7406,13 @@ const CatalogAdmin = () => {
                     )}
                   </button>
                   <button 
-                    onClick={() => setEditingProduct('new')}
+                    onClick={() => {
+                      if (isCatalogExpired) {
+                        setShowExpiredCatalogModal(true);
+                        return;
+                      }
+                      setEditingProduct('new');
+                    }}
                     className="bg-orange-600 text-white px-3 sm:px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-1.5 sm:gap-2 hover:bg-orange-700 transition-colors text-xs sm:text-sm whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-4 h-4 shrink-0" />
@@ -7355,24 +7455,35 @@ const CatalogAdmin = () => {
                       if (onlyActiveProducts && (p.is_active === false || p.classification === 'out')) {
                         return false;
                       }
+                      const q = (adminSearchTerm || '').toLowerCase();
+                      if (!q) return true;
                       return (
-                        p.name.toLowerCase().includes(adminSearchTerm.toLowerCase()) || 
-                        (p.code && p.code.toLowerCase().includes(adminSearchTerm.toLowerCase()))
+                        (p.name || '').toLowerCase().includes(q) ||
+                        (p.code ? String(p.code).toLowerCase().includes(q) : false) ||
+                        (Array.isArray(p.extra_codes) &&
+                          p.extra_codes.some(ec => (ec.code || '').toLowerCase().includes(q)))
                       );
                     })
                     .sort((a, b) => (a.code || '').localeCompare(b.code || ''))
                     .map(p => (
-                      <div key={p.id} className="relative flex flex-col sm:flex-row sm:items-center justify-between p-4 border rounded-2xl hover:bg-gray-50 transition-all gap-4 group overflow-hidden">
+                      <div
+                        key={p.id}
+                        style={{ contentVisibility: 'auto', containIntrinsicSize: '88px' }}
+                        className="relative flex flex-col sm:flex-row sm:items-center justify-between p-4 border rounded-2xl hover:bg-gray-50 transition-all gap-4 group overflow-hidden"
+                      >
                         {/* Interruptor de Activo en la esquina superior derecha */}
                         <div className="absolute top-2 right-2 z-10">
                           <button 
                             onClick={async (e) => {
                               e.stopPropagation();
+                              const nextActive = !p.is_active;
+                              setProducts(prev => prev.map(item => item.id === p.id ? { ...item, is_active: nextActive } : item));
                               try {
-                                await dbService.updateProduct(p.id, { is_active: !p.is_active });
-                                refreshData();
+                                await dbService.updateProduct(p.id, { is_active: nextActive });
                                 toast.success(p.is_active ? 'Producto desactivado' : 'Producto activado');
+                                void refreshData();
                               } catch (error) {
+                                setProducts(prev => prev.map(item => item.id === p.id ? { ...item, is_active: p.is_active } : item));
                                 toast.error('Error al cambiar estado');
                               }
                             }}
@@ -7405,7 +7516,7 @@ const CatalogAdmin = () => {
                           <div className="w-16 h-16 bg-gray-100 rounded-xl overflow-hidden shrink-0">
                             {p.photos && p.photos?.[0] && (
                               <img 
-                                src={getImageUrl(p.photos?.[0], 'products')} 
+                                src={getImageUrl(p.photos?.[0], { width: 120, height: 120, quality: 65, format: 'webp' })} 
                                 alt={p.name} 
                                 loading="lazy" 
                                 decoding="async" 
@@ -7478,6 +7589,10 @@ const CatalogAdmin = () => {
                           </button>
                           <button 
                             onClick={async () => {
+                              if (isCatalogExpired) {
+                                setShowExpiredCatalogModal(true);
+                                return;
+                              }
                               const { id, created_at, ...rest } = p;
                               const nextCode = getNextConsecutiveProductCode(products);
                               const newProduct = {
@@ -8977,6 +9092,79 @@ const CatalogAdmin = () => {
             onSave={refreshData}
           />
         )}
+        {showExpiredCatalogModal && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[140] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.92, opacity: 0 }}
+              className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5 border border-red-100"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-gray-900">
+                    Tiempo de Activación Expirado
+                  </h3>
+                  <p className="text-xs font-bold text-red-600 uppercase tracking-wider mt-0.5">
+                    {catalog.name}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-red-50/70 border border-red-200 rounded-2xl p-4 text-sm text-gray-700 space-y-1.5">
+                <p>
+                  El tiempo de activación del catálogo <span className="font-bold text-gray-900">"{catalog.name}"</span> ha expirado.
+                </p>
+                <p className="text-xs text-red-700 font-semibold">
+                  {catalogActivation.timeLabel}
+                  {catalogActivation.expiryDateLabel ? ` (Venció el ${catalogActivation.expiryDateLabel})` : ''}.
+                </p>
+                <p className="text-xs text-gray-600 pt-1">
+                  Para poder crear nuevos productos, debes reactivarlo solicitando un plan para este catálogo.
+                </p>
+              </div>
+
+              <div className="flex gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowExpiredCatalogModal(false)}
+                  className="flex-1 bg-gray-100 text-gray-700 py-3 rounded-xl font-bold text-sm hover:bg-gray-200 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExpiredCatalogModal(false);
+                    setPlansInitialCatalog(catalog);
+                    setShowCatalogPlansModal(true);
+                  }}
+                  className="flex-1 bg-orange-600 text-white py-3 rounded-xl font-bold text-sm hover:bg-orange-700 transition-colors shadow-md shadow-orange-100"
+                >
+                  Aceptar
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+        {showCatalogPlansModal && authUser && (
+          <UserPlansModal
+            user={authUser}
+            currentCatalog={catalog}
+            initialCatalogToRenew={plansInitialCatalog}
+            onCatalogUpdated={(updated) => {
+              setCatalog(updated);
+              setCurrentCatalog(updated);
+            }}
+            onClose={() => {
+              setShowCatalogPlansModal(false);
+              setPlansInitialCatalog(null);
+            }}
+          />
+        )}
       </AnimatePresence>
 
       <QRGeneratorModal
@@ -10281,9 +10469,10 @@ const SelectProductModal = ({
 
   const filtered = products.filter(p => {
     if (p.is_active === false || p.classification === 'out') return false;
+    const q = (search || '').toLowerCase();
     return (
-      p.name.toLowerCase().includes(search.toLowerCase()) || 
-      (p.code && p.code.toLowerCase().includes(search.toLowerCase()))
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.code ? String(p.code).toLowerCase().includes(q) : false)
     );
   });
 
@@ -10709,8 +10898,9 @@ const EditOrderModal = ({
   // Filtered products for picker (excludes out of stock products)
   const filteredProducts = products.filter(p => {
     if (p.is_active === false || p.classification === 'out') return false;
-    const matchesSearch = p.name.toLowerCase().includes(productSearch.toLowerCase()) || 
-      (p.code && p.code.toLowerCase().includes(productSearch.toLowerCase()));
+    const q = (productSearch || '').toLowerCase();
+    const matchesSearch = (p.name || '').toLowerCase().includes(q) ||
+      (p.code ? String(p.code).toLowerCase().includes(q) : false);
     const matchesCat = selectedCategory === 'all' || p.type_id === selectedCategory;
     return matchesSearch && matchesCat;
   });
@@ -11623,8 +11813,9 @@ const NewOrderModal = ({
   // Filtered products for picker
   const filteredProducts = products.filter(p => {
     if (p.is_active === false || p.classification === 'out') return false;
-    const matchesSearch = p.name.toLowerCase().includes(productSearch.toLowerCase()) || 
-      (p.code && p.code.toLowerCase().includes(productSearch.toLowerCase()));
+    const q = (productSearch || '').toLowerCase();
+    const matchesSearch = (p.name || '').toLowerCase().includes(q) ||
+      (p.code ? String(p.code).toLowerCase().includes(q) : false);
     const matchesCat = selectedCategory === 'all' || p.type_id === selectedCategory;
     return matchesSearch && matchesCat;
   });
@@ -12827,11 +13018,11 @@ const CatalogOrderHistoryPage = () => {
     }
 
     if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
-      const cleanNum = getCleanOrderNumber(o).toLowerCase();
-      const matchId = o.id.toLowerCase().includes(term) || cleanNum.includes(term);
-      const matchItems = (o.items || []).some(i => 
-        i.name.toLowerCase().includes(term) || (i.product_code && i.product_code.toLowerCase().includes(term))
+      const term = (searchTerm || '').toLowerCase();
+      const cleanNum = (getCleanOrderNumber(o) || '').toLowerCase();
+      const matchId = (o.id || '').toLowerCase().includes(term) || cleanNum.includes(term);
+      const matchItems = (o.items || []).some(i =>
+        (i.name || '').toLowerCase().includes(term) || (i.product_code ? String(i.product_code).toLowerCase().includes(term) : false)
       );
       return matchId || matchItems;
     }
@@ -13332,10 +13523,10 @@ const CatalogOrdersPage = () => {
     if (filterStatus === 'ready' && (o.status !== 'ready' && o.status !== 'completed')) return false;
 
     if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
-      const matchId = o.id.toLowerCase().includes(term) || getCleanOrderNumber(o).toLowerCase().includes(term);
-      const matchItems = (o.items || []).some(i => 
-        i.name.toLowerCase().includes(term) || (i.product_code && i.product_code.toLowerCase().includes(term))
+      const term = (searchTerm || '').toLowerCase();
+      const matchId = (o.id || '').toLowerCase().includes(term) || (getCleanOrderNumber(o) || '').toLowerCase().includes(term);
+      const matchItems = (o.items || []).some(i =>
+        (i.name || '').toLowerCase().includes(term) || (i.product_code ? String(i.product_code).toLowerCase().includes(term) : false)
       );
       const clientObj = users.find(u => u.id === o.user_id);
       const matchClient = clientObj ? (

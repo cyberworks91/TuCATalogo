@@ -745,7 +745,8 @@ const normalizeProduct = (p: any) => {
 
   return {
     ...p,
-    description: cleanDesc,
+    name: p.name ? String(p.name) : '',
+    description: cleanDesc || '',
     ref_price: refPrice,
     cup_price: cupPrice,
     price_ref: refPrice,

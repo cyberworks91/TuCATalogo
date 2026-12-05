@@ -39,20 +39,32 @@ export const PaymentsApprovalTab: React.FC<PaymentsApprovalTabProps> = ({
     try {
       const now = new Date();
       const plan = catalog.settings.plan;
-      let durationMonths = 1;
+      let durationMonths = Number(plan?.duration_months) || 0;
 
-      if (plan?.plan_id === '3months' || plan?.plan_name?.includes('3 Meses')) durationMonths = 3;
-      else if (plan?.plan_id === '6months' || plan?.plan_name?.includes('6 Meses')) durationMonths = 6;
-      else if (plan?.plan_id === '1year' || plan?.plan_name?.includes('1 Año') || plan?.plan_name?.includes('Año')) durationMonths = 12;
+      if (!durationMonths) {
+        if (plan?.plan_id === '3months' || plan?.plan_name?.includes('3 Meses')) durationMonths = 3;
+        else if (plan?.plan_id === '6months' || plan?.plan_name?.includes('6 Meses')) durationMonths = 6;
+        else if (plan?.plan_id === '1year' || plan?.plan_name?.includes('1 Año') || plan?.plan_name?.includes('Año')) durationMonths = 12;
+        else durationMonths = 1;
+      }
 
-      const expiresDate = new Date(now.getTime() + durationMonths * 30 * 24 * 60 * 60 * 1000);
+      // If catalog still has remaining active time in the future, extend from current expiration
+      let baseTime = now.getTime();
+      if (plan?.expires_at) {
+        const currentExp = new Date(plan.expires_at).getTime();
+        if (!Number.isNaN(currentExp) && currentExp > baseTime) {
+          baseTime = currentExp;
+        }
+      }
+
+      const expiresDate = new Date(baseTime + durationMonths * 30 * 24 * 60 * 60 * 1000);
 
       const updatedPlan = {
         ...catalog.settings.plan!,
         plan_status: 'active' as const,
         max_products: null,
         allow_carousel: true,
-        activated_at: now.toISOString(),
+        activated_at: catalog.settings.plan?.activated_at || now.toISOString(),
         expires_at: expiresDate.toISOString()
       };
 

@@ -36,10 +36,10 @@ export const QRGeneratorModal: React.FC<QRGeneratorModalProps> = ({
 
       // Search term
       if (!searchTerm.trim()) return true;
-      const term = searchTerm.toLowerCase();
-      const matchName = p.name.toLowerCase().includes(term);
-      const matchCode = p.code ? p.code.toLowerCase().includes(term) : false;
-      const matchInvoice = p.invoice_name ? p.invoice_name.toLowerCase().includes(term) : false;
+      const term = (searchTerm || '').toLowerCase();
+      const matchName = (p.name || '').toLowerCase().includes(term);
+      const matchCode = p.code ? String(p.code).toLowerCase().includes(term) : false;
+      const matchInvoice = p.invoice_name ? String(p.invoice_name).toLowerCase().includes(term) : false;
       return matchName || matchCode || matchInvoice;
     });
   }, [products, statusFilter, searchTerm]);

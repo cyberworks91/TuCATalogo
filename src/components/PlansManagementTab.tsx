@@ -493,9 +493,9 @@ export const PlansManagementTab: React.FC<PlansManagementTabProps> = ({
 
   // Filter active catalogs for approved list
   const filteredCatalogs = activeCatalogs.filter(c => {
-    const matchesSearch = searchQuery === '' || 
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-      c.slug.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch = searchQuery === '' ||
+      (c.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.slug || '').toLowerCase().includes(searchQuery.toLowerCase());
     
     if (!matchesSearch) return false;
 

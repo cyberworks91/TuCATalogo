@@ -2,6 +2,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { dbService } from './supabase-service';
 import { useCatalogStore } from '../store';
+import type { Catalog } from '../types';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -479,3 +480,143 @@ export function getExpandedProductCodes(
 
   return entries;
 }
+
+export interface CatalogActivationInfo {
+  isExpired: boolean;
+  isExpiringSoon: boolean;
+  isEternal: boolean;
+  isPending: boolean;
+  isRejected: boolean;
+  hasExpiryDate: boolean;
+  expiresAt: string | null;
+  daysRemaining: number | null;
+  timeLabel: string;
+  expiryDateLabel: string | null;
+}
+
+export function getCatalogActivationInfo(catalog?: Catalog | null): CatalogActivationInfo {
+  const plan = catalog?.settings?.plan;
+  if (!plan) {
+    return {
+      isExpired: false,
+      isExpiringSoon: false,
+      isEternal: true,
+      isPending: false,
+      isRejected: false,
+      hasExpiryDate: false,
+      expiresAt: null,
+      daysRemaining: null,
+      timeLabel: 'Plan Eterno (Sin vencimiento)',
+      expiryDateLabel: null
+    };
+  }
+
+  const status = plan.plan_status || 'active';
+  const isPending = status === 'pending';
+  const isRejected = status === 'rejected';
+  const expiresAt = plan.expires_at || null;
+  const expiryMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
+  const hasValidExpiry = Boolean(expiresAt && !Number.isNaN(expiryMs));
+  const expiryDateLabel = hasValidExpiry
+    ? new Date(expiryMs).toLocaleDateString('es-ES', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
+      })
+    : null;
+
+  if (hasValidExpiry) {
+    const nowMs = Date.now();
+    const diffMs = expiryMs - nowMs;
+
+    if (diffMs <= 0 || status === 'expired') {
+      const elapsedDays = Math.floor(Math.max(0, nowMs - expiryMs) / (1000 * 60 * 60 * 24));
+      let timeLabel = 'Activación vencida';
+      if (diffMs <= 0) {
+        timeLabel =
+          elapsedDays === 0
+            ? 'Expiró hoy'
+            : `Expiró hace ${elapsedDays} ${elapsedDays === 1 ? 'día' : 'días'}`;
+      }
+      return {
+        isExpired: true,
+        isExpiringSoon: false,
+        isEternal: false,
+        isPending,
+        isRejected,
+        hasExpiryDate: true,
+        expiresAt,
+        daysRemaining: Math.floor(diffMs / (1000 * 60 * 60 * 24)),
+        timeLabel,
+        expiryDateLabel
+      };
+    }
+
+    const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
+    const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+    let timeLabel: string;
+    if (totalHours < 24) {
+      timeLabel = totalHours <= 1 ? 'Queda menos de 1 hora' : `Quedan ${totalHours} horas`;
+    } else if (diffDays < 30) {
+      timeLabel = `Quedan ${diffDays} ${diffDays === 1 ? 'día' : 'días'}`;
+    } else {
+      const months = Math.floor(diffDays / 30);
+      const remDays = diffDays % 30;
+      const monthStr = `${months} ${months === 1 ? 'mes' : 'meses'}`;
+      timeLabel =
+        remDays > 0
+          ? `Quedan ${monthStr} y ${remDays} ${remDays === 1 ? 'día' : 'días'}`
+          : `Quedan ${monthStr}`;
+    }
+
+    return {
+      isExpired: false,
+      isExpiringSoon: diffDays <= 7,
+      isEternal: false,
+      isPending,
+      isRejected,
+      hasExpiryDate: true,
+      expiresAt,
+      daysRemaining: diffDays,
+      timeLabel,
+      expiryDateLabel
+    };
+  }
+
+  if (status === 'expired') {
+    return {
+      isExpired: true,
+      isExpiringSoon: false,
+      isEternal: false,
+      isPending: false,
+      isRejected: false,
+      hasExpiryDate: false,
+      expiresAt: null,
+      daysRemaining: 0,
+      timeLabel: 'Tiempo de activación expirado',
+      expiryDateLabel: null
+    };
+  }
+
+  return {
+    isExpired: false,
+    isExpiringSoon: false,
+    isEternal: !isPending && !isRejected,
+    isPending,
+    isRejected,
+    hasExpiryDate: false,
+    expiresAt: null,
+    daysRemaining: null,
+    timeLabel: isPending
+      ? 'Pendiente de aprobación'
+      : isRejected
+        ? 'Pago rechazado'
+        : 'Plan Eterno (Sin vencimiento)',
+    expiryDateLabel: null
+  };
+}
+
+export function isCatalogActivationExpired(catalog?: Catalog | null): boolean {
+  return getCatalogActivationInfo(catalog).isExpired;
+}
+

@@ -412,8 +412,8 @@ export async function generateCatalogPdf({
   const pageHeight = 279.4;
   const margin = 12;
   const usableWidth = pageWidth - margin * 2; // 191.9 mm
-  const footerTopY = pageHeight - 28; // reserve 28mm at bottom for contact info + page number
-  const maxContentY = footerTopY - 4;
+  const footerTopY = pageHeight - 28; // reserve 28mm at bottom on the LAST page for contact info
+  const maxContentY = pageHeight - 13; // reserve 13mm at bottom on product pages for page bar only
 
   const isWholesaleActive = catalog.settings?.sale_type_wholesale !== false;
   const isRetailActive = catalog.settings?.sale_type_retail !== false;
@@ -433,8 +433,8 @@ export async function generateCatalogPdf({
   const cleanCatalogName = sanitizePdfText(catalog.name) || 'Catálogo';
 
   const drawFirstPageHeader = (): number => {
-    const headerHeight = 20;
-    const headerY = 9;
+    const headerHeight = 18;
+    const headerY = 8;
 
     // Header card background
     pdf.setFillColor(255, 247, 237); // warm light orange
@@ -448,8 +448,8 @@ export async function generateCatalogPdf({
 
     let textStartX = margin + 6;
     if (logoAsset) {
-      const boxSize = 16;
-      const boxX = margin + 5.5;
+      const boxSize = 14.5;
+      const boxX = margin + 5.2;
       const boxY = headerY + (headerHeight - boxSize) / 2;
 
       pdf.setFillColor(255, 255, 255);
@@ -469,16 +469,16 @@ export async function generateCatalogPdf({
 
     // Catalog Name
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(16);
+    pdf.setFontSize(15.5);
     pdf.setTextColor(17, 24, 39);
     const maxNameWidth = usableWidth - (textStartX - margin) - 42;
     const nameLines = pdf.splitTextToSize(cleanCatalogName, maxNameWidth);
     const displayName = Array.isArray(nameLines) ? nameLines[0] : nameLines;
-    pdf.text(displayName, textStartX, headerY + 9.5);
+    pdf.text(displayName, textStartX, headerY + 8.5);
 
     // Subtitle line (View & Product Count & Filters)
     pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(8.5);
+    pdf.setFontSize(8.2);
     pdf.setTextColor(107, 114, 128);
     const parts = [viewTitleMap[sortBy], `${products.length} ${products.length === 1 ? 'producto' : 'productos'}`];
     if (searchTerm.trim()) {
@@ -488,19 +488,19 @@ export async function generateCatalogPdf({
     }
     const subtitleStr = parts.join('  •  ');
     const clippedSub = pdf.splitTextToSize(subtitleStr, maxNameWidth + 32);
-    pdf.text(Array.isArray(clippedSub) ? clippedSub[0] : clippedSub, textStartX, headerY + 15.5);
+    pdf.text(Array.isArray(clippedSub) ? clippedSub[0] : clippedSub, textStartX, headerY + 14.2);
 
     // Date badge right
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(8);
     pdf.setTextColor(194, 65, 12);
-    pdf.text(`Fecha: ${todayStr}`, margin + usableWidth - 4, headerY + 9.5, { align: 'right' });
+    pdf.text(`Fecha: ${todayStr}`, margin + usableWidth - 4, headerY + 8.5, { align: 'right' });
 
-    return headerY + headerHeight + 5;
+    return headerY + headerHeight + 3.5;
   };
 
   const drawContinuationHeader = (): number => {
-    const y = 10;
+    const y = 8.5;
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(9.5);
     pdf.setTextColor(55, 65, 81);
@@ -513,35 +513,35 @@ export async function generateCatalogPdf({
 
     pdf.setDrawColor(229, 231, 235);
     pdf.setLineWidth(0.25);
-    pdf.line(margin, y + 5, pageWidth - margin, y + 5);
+    pdf.line(margin, y + 4.5, pageWidth - margin, y + 4.5);
 
-    return y + 9;
+    return y + 8;
   };
 
   let currentY = drawFirstPageHeader();
 
   // Grid parameters: 4 columns
   const colsCount = 4;
-  const colGap = 4.3;
-  const rowGap = 3.8;
-  const cardWidth = (usableWidth - colGap * (colsCount - 1)) / colsCount; // ~44.75mm
-  const imgHeight = 38;
-  // Adjust card height cleanly depending on whether both Wholesale & Retail are active
+  const colGap = 4.2;
+  const rowGap = 2.5;
+  const cardWidth = (usableWidth - colGap * (colsCount - 1)) / colsCount; // ~44.8mm
+  const imgHeight = 33.5;
+  // Adjust compact card height cleanly depending on active pricing modes
   const cardHeight =
-    isWholesaleActive && isRetailActive ? 61 : isWholesaleActive ? 54 : 55;
+    isWholesaleActive && isRetailActive ? 55 : isWholesaleActive || isRetailActive ? 50 : 47;
 
   const drawSectionHeader = (title: string, yPos: number): number => {
     pdf.setFillColor(243, 244, 246);
-    pdf.roundedRect(margin, yPos, usableWidth, 7, 1.5, 1.5, 'F');
+    pdf.roundedRect(margin, yPos, usableWidth, 6.5, 1.5, 1.5, 'F');
     pdf.setFillColor(234, 88, 12);
-    pdf.rect(margin, yPos, 2, 7, 'F');
+    pdf.rect(margin, yPos, 2, 6.5, 'F');
 
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(9.5);
+    pdf.setFontSize(9.2);
     pdf.setTextColor(17, 24, 39);
-    pdf.text(title, margin + 4.5, yPos + 4.8);
+    pdf.text(title, margin + 4.5, yPos + 4.5);
 
-    return yPos + 10;
+    return yPos + 9;
   };
 
   const drawProductCard = (product: Product, x: number, y: number) => {
@@ -601,13 +601,13 @@ export async function generateCatalogPdf({
     pdf.line(x, y + imgHeight, x + cardWidth, y + imgHeight);
 
     // Card content padding
-    const padX = 2.2;
+    const padX = 2.0;
     const innerW = cardWidth - padX * 2;
-    let textY = y + imgHeight + 3.4;
+    let textY = y + imgHeight + 2.9;
 
     // Product Name (max 2 lines)
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(7.8);
+    pdf.setFontSize(7.4);
     pdf.setTextColor(isOut ? 107 : 17, isOut ? 114 : 24, isOut ? 128 : 39);
     const cleanName = sanitizePdfText(product.name) || 'Producto';
     const rawLines = pdf.splitTextToSize(cleanName, innerW);
@@ -616,38 +616,38 @@ export async function generateCatalogPdf({
       nameLines[1] = nameLines[1].slice(0, Math.max(0, nameLines[1].length - 2)) + '...';
     }
     pdf.text(nameLines, x + padX, textY);
-    textY += nameLines.length === 2 ? 6.2 : 3.6;
+    textY += nameLines.length === 2 ? 5.4 : 3.1;
 
     const priceInfo = getProductPriceDisplay(product, catalog);
 
     // Wholesale Block
     if (priceInfo.isWholesaleActive && priceInfo.wholesaleMain) {
       pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(8.2);
+      pdf.setFontSize(7.8);
       pdf.setTextColor(isOut ? 107 : 234, isOut ? 114 : 88, isOut ? 128 : 12);
       pdf.text(priceInfo.wholesaleMain, x + padX, textY);
 
       if (priceInfo.wholesaleSecondary) {
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(6);
+        pdf.setFontSize(5.7);
         pdf.setTextColor(156, 163, 175);
         pdf.text(priceInfo.wholesaleSecondary, x + cardWidth - padX, textY, { align: 'right' });
       }
-      textY += 2.8;
+      textY += 2.5;
 
       pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(5.5);
+      pdf.setFontSize(5.3);
       pdf.setTextColor(234, 88, 12);
       pdf.text('POR MAYOR', x + padX, textY);
       pdf.setTextColor(194, 65, 12);
       pdf.text(`min: ${priceInfo.minQty}u`, x + cardWidth - padX, textY, { align: 'right' });
-      textY += 3.2;
+      textY += 2.9;
     }
 
     // Retail Block
     if (priceInfo.isRetailActive && priceInfo.retailMain) {
       pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(priceInfo.isWholesaleActive ? 7.2 : 8.2);
+      pdf.setFontSize(priceInfo.isWholesaleActive ? 7.0 : 7.8);
       if (product.classification === 'sale' && product.sale_price) {
         pdf.setTextColor(239, 68, 68);
       } else if (!priceInfo.isWholesaleActive) {
@@ -659,32 +659,52 @@ export async function generateCatalogPdf({
 
       if (priceInfo.retailSecondary) {
         pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(5.8);
+        pdf.setFontSize(5.5);
         pdf.setTextColor(156, 163, 175);
         pdf.text(priceInfo.retailSecondary, x + cardWidth - padX, textY, { align: 'right' });
       }
-      textY += 2.7;
+      textY += 2.4;
 
       pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(5.3);
+      pdf.setFontSize(5.1);
       pdf.setTextColor(156, 163, 175);
       pdf.text('MINORISTA', x + padX, textY);
+      textY += 2.7;
+    }
+
+    // Product Code right below the prices (compact, no excess gap)
+    const cleanCode = sanitizePdfText(product.code);
+    if (cleanCode) {
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(5.7);
+      pdf.setTextColor(107, 114, 128);
+      const codeLabel = `Código: ${cleanCode}`;
+      const codeLines = pdf.splitTextToSize(codeLabel, innerW);
+      let displayCode = Array.isArray(codeLines) ? codeLines[0] : codeLines;
+      if (Array.isArray(codeLines) && codeLines.length > 1 && displayCode) {
+        displayCode = displayCode.slice(0, Math.max(0, displayCode.length - 2)) + '...';
+      }
+      pdf.text(displayCode, x + padX, textY);
     }
   };
 
   const groups = buildProductGroups(products, productTypes, sortBy);
+  let lastContentBottomY = currentY;
+  let renderedRowCounter = 0;
 
-  groups.forEach((group, groupIdx) => {
+  for (let groupIdx = 0; groupIdx < groups.length; groupIdx++) {
+    const group = groups[groupIdx];
     // Ensure section header isn't orphaned at page bottom without at least 1 card row
     if (group.title) {
-      const minNeededHeight = 10 + cardHeight;
+      const minNeededHeight = 9 + cardHeight;
       if (currentY + minNeededHeight > maxContentY) {
         pdf.addPage();
         currentY = drawContinuationHeader();
       } else if (groupIdx > 0) {
-        currentY += 3;
+        currentY += 2.5;
       }
       currentY = drawSectionHeader(group.title, currentY);
+      lastContentBottomY = currentY;
     }
 
     // Render products in rows of 4
@@ -700,12 +720,17 @@ export async function generateCatalogPdf({
         drawProductCard(prod, cardX, currentY);
       });
 
+      lastContentBottomY = currentY + cardHeight;
       currentY += cardHeight + rowGap;
-    }
-  });
 
-  // Render Footer with Contact Data + Clickable Links + Page Numbers on EVERY page
-  const totalPages = pdf.getNumberOfPages();
+      renderedRowCounter++;
+      if (renderedRowCounter % 4 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+  }
+
+  // Prepare Catalog Contact Footer (ONLY rendered on the LAST page)
   const footer = catalog.settings?.footer || {};
   const cleanAddress = sanitizePdfText(footer.address);
   const cleanSchedule = sanitizePdfText(footer.schedule);
@@ -713,94 +738,107 @@ export async function generateCatalogPdf({
   const cleanPhoneDisplay = sanitizePdfText(cleanPhoneRaw);
   const telDigits = cleanPhoneRaw.replace(/[^\d+]/g, '');
   const cleanEmail = (footer.email || '').trim();
+  const hasFooterContactInfo = Boolean(
+    cleanAddress || cleanSchedule || (cleanPhoneDisplay && telDigits) || cleanEmail
+  );
+
+  // If the last page's products overlap the reserved contact footer area, move contact footer cleanly to a final page
+  if (hasFooterContactInfo && lastContentBottomY > footerTopY - 3) {
+    pdf.addPage();
+    drawContinuationHeader();
+  }
+
+  // Render Page Numbers on EVERY page, and Contact Data ONLY on the LAST page
+  const totalPages = pdf.getNumberOfPages();
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     pdf.setPage(pageNum);
 
-    // Top footer border
-    pdf.setDrawColor(209, 213, 219);
-    pdf.setLineWidth(0.3);
-    pdf.line(margin, footerTopY, pageWidth - margin, footerTopY);
+    if (pageNum === totalPages && hasFooterContactInfo) {
+      // Top footer border
+      pdf.setDrawColor(209, 213, 219);
+      pdf.setLineWidth(0.3);
+      pdf.line(margin, footerTopY, pageWidth - margin, footerTopY);
 
-    let fY = footerTopY + 4;
-    const leftColWidth = 104;
-    const rightColX = margin + leftColWidth + 4;
-    const rightColWidth = usableWidth - leftColWidth - 4;
+      const fY = footerTopY + 4;
+      const leftColWidth = 104;
+      const rightColX = margin + leftColWidth + 4;
+      const rightColWidth = usableWidth - leftColWidth - 4;
 
-    // Left column: Address & Schedule
-    let leftY = fY;
-    if (cleanAddress) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(7.2);
-      pdf.setTextColor(55, 65, 81);
-      pdf.text('Dirección:', margin, leftY);
+      // Left column: Address & Schedule
+      let leftY = fY;
+      if (cleanAddress) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(55, 65, 81);
+        pdf.text('Dirección:', margin, leftY);
 
-      pdf.setFont('helvetica', 'normal');
-      pdf.setTextColor(75, 85, 99);
-      const addrLines = pdf.splitTextToSize(cleanAddress, leftColWidth - 16);
-      const clippedAddr = Array.isArray(addrLines) ? addrLines.slice(0, 2) : [addrLines];
-      pdf.text(clippedAddr, margin + 15, leftY);
-      leftY += clippedAddr.length * 3.3 + 0.8;
-    }
-
-    if (cleanSchedule) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(7.2);
-      pdf.setTextColor(55, 65, 81);
-      pdf.text('Horario:', margin, leftY);
-
-      pdf.setFont('helvetica', 'normal');
-      pdf.setTextColor(75, 85, 99);
-      const schedLines = pdf.splitTextToSize(cleanSchedule, leftColWidth - 14);
-      const clippedSched = Array.isArray(schedLines) ? schedLines.slice(0, 2) : [schedLines];
-      pdf.text(clippedSched, margin + 12.5, leftY);
-    }
-
-    // Right column: Clickable Phone (tel:) & Clickable Email (mailto:)
-    let rightY = fY;
-    if (cleanPhoneDisplay && telDigits) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(7.2);
-      pdf.setTextColor(55, 65, 81);
-      const label = 'Teléfono:';
-      pdf.text(label, rightColX, rightY);
-
-      const linkX = rightColX + 14;
-      pdf.setFont('helvetica', 'bold');
-      pdf.setTextColor(234, 88, 12);
-      pdf.textWithLink(cleanPhoneDisplay, linkX, rightY, { url: `tel:${telDigits}` });
-      const phoneWidth = pdf.getTextWidth(cleanPhoneDisplay);
-      pdf.setDrawColor(234, 88, 12);
-      pdf.setLineWidth(0.2);
-      pdf.line(linkX, rightY + 0.6, linkX + phoneWidth, rightY + 0.6);
-
-      rightY += 4.2;
-    }
-
-    if (cleanEmail) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(7.2);
-      pdf.setTextColor(55, 65, 81);
-      pdf.text('Correo:', rightColX, rightY);
-
-      const linkX = rightColX + 12;
-      const availEmailWidth = rightColWidth - 12;
-      let emailFontSize = 7.2;
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(emailFontSize);
-      if (pdf.getTextWidth(cleanEmail) > availEmailWidth) {
-        emailFontSize = 6.2;
-        pdf.setFontSize(emailFontSize);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setTextColor(75, 85, 99);
+        const addrLines = pdf.splitTextToSize(cleanAddress, leftColWidth - 16);
+        const clippedAddr = Array.isArray(addrLines) ? addrLines.slice(0, 2) : [addrLines];
+        pdf.text(clippedAddr, margin + 15, leftY);
+        leftY += clippedAddr.length * 3.3 + 0.8;
       }
-      pdf.setTextColor(234, 88, 12);
-      pdf.textWithLink(cleanEmail, linkX, rightY, { url: `mailto:${cleanEmail}` });
-      const emailWidth = Math.min(pdf.getTextWidth(cleanEmail), availEmailWidth);
-      pdf.setDrawColor(234, 88, 12);
-      pdf.setLineWidth(0.2);
-      pdf.line(linkX, rightY + 0.6, linkX + emailWidth, rightY + 0.6);
+
+      if (cleanSchedule) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(55, 65, 81);
+        pdf.text('Horario:', margin, leftY);
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setTextColor(75, 85, 99);
+        const schedLines = pdf.splitTextToSize(cleanSchedule, leftColWidth - 14);
+        const clippedSched = Array.isArray(schedLines) ? schedLines.slice(0, 2) : [schedLines];
+        pdf.text(clippedSched, margin + 12.5, leftY);
+      }
+
+      // Right column: Clickable Phone (tel:) & Clickable Email (mailto:)
+      let rightY = fY;
+      if (cleanPhoneDisplay && telDigits) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(55, 65, 81);
+        pdf.text('Teléfono:', rightColX, rightY);
+
+        const linkX = rightColX + 14;
+        pdf.setFont('helvetica', 'bold');
+        pdf.setTextColor(234, 88, 12);
+        pdf.textWithLink(cleanPhoneDisplay, linkX, rightY, { url: `tel:${telDigits}` });
+        const phoneWidth = pdf.getTextWidth(cleanPhoneDisplay);
+        pdf.setDrawColor(234, 88, 12);
+        pdf.setLineWidth(0.2);
+        pdf.line(linkX, rightY + 0.6, linkX + phoneWidth, rightY + 0.6);
+
+        rightY += 4.2;
+      }
+
+      if (cleanEmail) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(55, 65, 81);
+        pdf.text('Correo:', rightColX, rightY);
+
+        const linkX = rightColX + 12;
+        const availEmailWidth = rightColWidth - 12;
+        let emailFontSize = 7.2;
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(emailFontSize);
+        if (pdf.getTextWidth(cleanEmail) > availEmailWidth) {
+          emailFontSize = 6.2;
+          pdf.setFontSize(emailFontSize);
+        }
+        pdf.setTextColor(234, 88, 12);
+        pdf.textWithLink(cleanEmail, linkX, rightY, { url: `mailto:${cleanEmail}` });
+        const emailWidth = Math.min(pdf.getTextWidth(cleanEmail), availEmailWidth);
+        pdf.setDrawColor(234, 88, 12);
+        pdf.setLineWidth(0.2);
+        pdf.line(linkX, rightY + 0.6, linkX + emailWidth, rightY + 0.6);
+      }
     }
 
-    // Bottom Page Number & Catalog Branding Bar
+    // Bottom Page Number & Catalog Branding Bar (on every page)
     const pageBarY = pageHeight - 6.5;
     pdf.setDrawColor(229, 231, 235);
     pdf.setLineWidth(0.2);
