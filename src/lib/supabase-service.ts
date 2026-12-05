@@ -1085,23 +1085,43 @@ export const dbService = {
   },
   async searchAllProducts(query: string) {
     try {
+      const cleanQuery = (query || '').trim();
+      if (!cleanQuery) return [];
+      const likeTerm = `%${cleanQuery}%`;
       const d1Res = await queryD1(
-        'SELECT p.*, c.name as catalog_name, c.slug as catalog_slug FROM products p LEFT JOIN catalogs c ON p.catalog_id = c.id WHERE p.is_active = 1 AND p.name LIKE ? LIMIT 20',
-        [`%${query}%`]
+        "SELECT p.*, c.id as catalog_row_id, c.name as catalog_name, c.slug as catalog_slug, c.settings as catalog_settings FROM products p INNER JOIN catalogs c ON p.catalog_id = c.id WHERE p.is_active = 1 AND (p.name LIKE ? OR COALESCE(p.code, '') LIKE ?) LIMIT 40",
+        [likeTerm, likeTerm]
       );
       if (d1Res) {
-        return d1Res.map((p: any) => {
-          let photos: string[] = [];
-          if (typeof p.photos === 'string') {
-            try { photos = JSON.parse(p.photos); } catch { photos = [p.photos]; }
-          } else if (Array.isArray(p.photos)) {
-            photos = p.photos;
-          }
-          return {
-            ...normalizeProduct({ ...p, photos, is_active: Boolean(p.is_active) }),
-            catalogs: { name: p.catalog_name, slug: p.catalog_slug }
-          };
-        });
+        return d1Res
+          .filter((p: any) => {
+            if (!p.catalog_slug && !p.catalog_id) return false;
+            if (p.catalog_settings) {
+              try {
+                const parsedSettings = typeof p.catalog_settings === 'string'
+                  ? JSON.parse(p.catalog_settings)
+                  : p.catalog_settings;
+                if (parsedSettings?.is_deleted) return false;
+              } catch {}
+            }
+            return true;
+          })
+          .map((p: any) => {
+            let photos: string[] = [];
+            if (typeof p.photos === 'string') {
+              try { photos = JSON.parse(p.photos); } catch { photos = [p.photos]; }
+            } else if (Array.isArray(p.photos)) {
+              photos = p.photos;
+            }
+            return {
+              ...normalizeProduct({ ...p, photos, is_active: Boolean(p.is_active) }),
+              catalogs: {
+                id: p.catalog_row_id || p.catalog_id,
+                name: p.catalog_name || 'Catálogo',
+                slug: p.catalog_slug || p.catalog_id
+              }
+            };
+          });
       }
       return [];
     } catch (error) {

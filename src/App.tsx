@@ -855,7 +855,7 @@ const GlobalSearch = () => {
                     {results.map(product => (
                       <Link 
                         key={product.id}
-                        to={`/${product.catalogs.slug}`}
+                        to={`/${encodeURIComponent(product.catalogs?.slug || product.catalog_id)}?highlight=${encodeURIComponent(product.id)}`}
                         onClick={() => setShowResults(false)}
                         className="group bg-gray-50 rounded-2xl overflow-hidden border border-transparent hover:border-orange-200 transition-all hover:shadow-md"
                       >
@@ -875,13 +875,13 @@ const GlobalSearch = () => {
                             </div>
                           )}
                           <div className="absolute top-2 left-2 px-2 py-1 bg-white/90 backdrop-blur rounded-lg text-[10px] font-bold text-orange-600 shadow-sm">
-                            {product.catalogs.name}
+                            {product.catalogs?.name || 'Catálogo'}
                           </div>
                         </div>
                         <div className="p-3">
                           <h4 className="font-bold text-sm text-gray-800 line-clamp-1 group-hover:text-orange-600 transition-colors">{product.name}</h4>
                           <p className="text-orange-600 font-bold text-sm mt-1">
-                            ${product.ref_price.toFixed(2)}
+                            ${Number(product.ref_price || 0).toFixed(2)}
                           </p>
                         </div>
                       </Link>
@@ -3648,6 +3648,9 @@ const CatalogView = () => {
   const [sortBy, setSortBy] = useState<'classification' | 'type' | 'alphabetical'>('classification');
   const [isGeneratingCatalogPdf, setIsGeneratingCatalogPdf] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
+  const scrolledToProductKeyRef = useRef<string | null>(null);
+  const openedProductKeyRef = useRef<string | null>(null);
   const { user } = useAuthStore();
   const navigate = useNavigate();
 
@@ -3663,8 +3666,12 @@ const CatalogView = () => {
   const isWholesaleActive = catalog?.settings?.sale_type_wholesale !== false;
   const isRetailActive = catalog?.settings?.sale_type_retail !== false;
 
-  // Al entrar a cualquier catálogo o cambiar de slug, iniciar siempre arriba (scroll 0)
+  // Al entrar a cualquier catálogo o cambiar de slug, iniciar arriba solo si no venimos buscando un producto específico
   useEffect(() => {
+    scrolledToProductKeyRef.current = null;
+    openedProductKeyRef.current = null;
+    const hasTargetProduct = Boolean(searchParams.get('highlight') || searchParams.get('product'));
+    if (hasTargetProduct) return;
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
     document.documentElement.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
     if (document.body) {
@@ -3774,12 +3781,71 @@ const CatalogView = () => {
   }, [slug, setCurrentCatalog]);
 
   useEffect(() => {
+    if (!highlightedProductId) return;
+    const timer = setTimeout(() => {
+      setHighlightedProductId(null);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [highlightedProductId]);
+
+  useEffect(() => {
     const productId = searchParams.get('product');
+    const highlightId = searchParams.get('highlight');
+    const targetId = highlightId || productId;
+
     if (productId && products.length > 0) {
-      const p = products.find(p => p.id === productId);
-      if (p) setSelectedProduct(p);
+      const openKey = `${slug || ''}:${productId}`;
+      if (openedProductKeyRef.current !== openKey) {
+        const p = products.find(item => item.id === productId);
+        if (p) {
+          openedProductKeyRef.current = openKey;
+          setSelectedProduct(p);
+        }
+      }
     }
-  }, [searchParams, products]);
+
+    if (!targetId || loading || !catalog || products.length === 0) return;
+
+    const scrollKey = `${slug || ''}:${targetId}`;
+    if (scrolledToProductKeyRef.current === scrollKey) return;
+
+    const targetProduct = products.find(item => item.id === targetId);
+    if (!targetProduct) return;
+
+    // Asegurar que filtros activos no oculten el producto buscado
+    if (highlightId && (searchTerm || filterType !== 'all' || filterClassification !== 'all' || minPrice > 0 || maxPrice > 0 || minRetailPrice > 0 || maxRetailPrice > 0)) {
+      setSearchTerm('');
+      setIsSearchOpen(false);
+      setFilterType('all');
+      setFilterClassification('all');
+      setMinPrice(0);
+      setMaxPrice(0);
+      setMinRetailPrice(0);
+      setMaxRetailPrice(0);
+      return;
+    }
+
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const rafId = requestAnimationFrame(() => {
+      const el = document.getElementById(`product-card-${targetId}`);
+      if (el) {
+        scrolledToProductKeyRef.current = scrollKey;
+        setHighlightedProductId(targetId);
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        retryTimer = setTimeout(() => {
+          const refreshedEl = document.getElementById(`product-card-${targetId}`);
+          if (refreshedEl) {
+            refreshedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 220);
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [searchParams, products, loading, catalog, slug, searchTerm, filterType, filterClassification, minPrice, maxPrice, minRetailPrice, maxRetailPrice]);
 
   // Revalidación en vivo cuando el usuario vuelve a enfocar la pestaña o cambia de ventana
   useEffect(() => {
@@ -4554,15 +4620,21 @@ const CatalogView = () => {
                 : null;
               const isOut = product.classification === 'out';
               const isPriority = index < 8;
+              const isHighlighted = highlightedProductId === product.id;
               
               return (
                 <motion.div 
+                  id={`product-card-${product.id}`}
                   layout
                   key={product.id}
-                  onClick={() => setSelectedProduct(product)}
+                  onClick={() => {
+                    if (isHighlighted) setHighlightedProductId(null);
+                    setSelectedProduct(product);
+                  }}
                   className={cn(
-                    "rounded-lg overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col h-full cursor-pointer group relative",
-                    isOut ? "opacity-60 grayscale" : ""
+                    "scroll-mt-24 rounded-lg overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col h-full cursor-pointer group relative",
+                    isOut ? "opacity-60 grayscale" : "",
+                    isHighlighted ? "ring-4 ring-orange-500 shadow-2xl shadow-orange-500/30 scale-[1.03] z-20" : ""
                   )}
                   style={{ backgroundColor: catalog?.settings?.window_color || '#ffffff' }}
                 >
@@ -4573,6 +4645,11 @@ const CatalogView = () => {
                       index={index}
                       className="group-hover:scale-105 transition-transform duration-500"
                     />
+                    {isHighlighted && (
+                      <div className="absolute bottom-2 right-2 bg-orange-600 text-white text-[9px] font-black px-2 py-0.5 rounded-full shadow-lg z-20 animate-pulse uppercase tracking-wide">
+                        Seleccionado
+                      </div>
+                    )}
                     {product.classification === 'sale' && (
                       <div className="absolute top-1 right-1 bg-red-500 text-white text-[7px] font-bold px-1 py-0.5 rounded-full z-10">OFERTA</div>
                     )}
