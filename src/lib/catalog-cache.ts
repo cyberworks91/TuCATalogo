@@ -130,6 +130,33 @@ export function saveCachedCatalogProducts(catalogId: string, slug: string, produ
   }
 }
 
+export function invalidateCachedCatalogProducts(catalogIdOrSlug?: string): void {
+  if (!catalogIdOrSlug) {
+    productsMemoryCache.clear();
+    try {
+      Object.keys(localStorage).forEach(key => {
+        if (key.startsWith(PRODUCTS_CACHE_PREFIX)) {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch {}
+    return;
+  }
+
+  const key = catalogIdOrSlug.toLowerCase().trim();
+  const keysToRemove = new Set<string>([key]);
+  const cachedCat = getCachedCatalog(key);
+  if (cachedCat?.id) keysToRemove.add(cachedCat.id.toLowerCase().trim());
+  if (cachedCat?.slug) keysToRemove.add(cachedCat.slug.toLowerCase().trim());
+
+  keysToRemove.forEach(k => {
+    productsMemoryCache.delete(k);
+    try {
+      localStorage.removeItem(`${PRODUCTS_CACHE_PREFIX}${k}`);
+    } catch {}
+  });
+}
+
 /**
  * Obtener tipos/categorías de productos desde la caché
  */

@@ -1560,7 +1560,7 @@ const ProductDetailModal = ({
   const isValidQty = canBypassMinQty ? !isMissingQty : (!isMissingQty && !isBelowMin);
   const currentBoxes = typeof selectedQty === 'number' && selectedQty > 0 ? Math.floor(selectedQty / boxUnits) : 0;
   const navigate = useNavigate();
-  const effectiveRate = (catalog?.exchange_rate || 1) + (catalog?.settings?.exchange_rate_margin || 0);
+  const effectiveRate = (Number(catalog?.exchange_rate) || 1) + (Number(catalog?.settings?.exchange_rate_margin) || 0);
   const isExactPrices = catalog?.settings?.exact_prices === true;
   const wholesalePrice = product.custom_wholesale_price_mn || roundPrice((product.ref_price || 0) * effectiveRate, isExactPrices);
   const saleWholesalePrice = product.classification === 'sale' && product.sale_wholesale_price_ref 
@@ -1848,18 +1848,18 @@ const ProductDetailModal = ({
                     )}
                     <div className="flex items-center gap-2 mt-1">
                       {catalogCurrency === 'USD' ? (
-                        <p className="text-[10px] sm:text-xs text-gray-400">Total caja: ${((Number(product.sale_wholesale_price_ref || product.ref_price) || 0) * product.min_wholesale_qty).toFixed(2)} USD</p>
+                        <p className="text-[10px] sm:text-xs text-gray-400">Total caja: ${((Number(prodRefPrice) || 0) * product.min_wholesale_qty).toFixed(2)} USD</p>
                       ) : catalogCurrency === 'MN' ? (
                         <p className="text-[10px] sm:text-xs text-gray-400">Total caja: {formatPrice((saleWholesalePrice || wholesalePrice) * product.min_wholesale_qty)}</p>
                       ) : isPrimaryUsd ? (
                         <>
-                          <p className="text-[10px] sm:text-xs text-gray-400">Total caja: ${((Number(product.sale_wholesale_price_ref || product.ref_price) || 0) * product.min_wholesale_qty).toFixed(2)} USD</p>
+                          <p className="text-[10px] sm:text-xs text-gray-400">Total caja: ${((Number(prodRefPrice) || 0) * product.min_wholesale_qty).toFixed(2)} USD</p>
                           <span className="text-[9px] text-gray-400 font-bold">({formatPrice((saleWholesalePrice || wholesalePrice) * product.min_wholesale_qty)})</span>
                         </>
                       ) : (
                         <>
                           <p className="text-[10px] sm:text-xs text-gray-400">Total caja: {formatPrice((saleWholesalePrice || wholesalePrice) * product.min_wholesale_qty)}</p>
-                          <span className="text-[9px] text-gray-400 font-bold">({(Number(product.sale_wholesale_price_ref || product.ref_price) * product.min_wholesale_qty).toFixed(2)} {refExtension})</span>
+                          <span className="text-[9px] text-gray-400 font-bold">({((Number(prodRefPrice) || 0) * product.min_wholesale_qty).toFixed(2)} {refExtension})</span>
                         </>
                       )}
                     </div>
@@ -3632,6 +3632,13 @@ const CatalogView = () => {
         return changed ? next : prev;
       });
     }
+    if (products.length > 0) {
+      setSelectedProduct(prev => {
+        if (!prev) return prev;
+        const fresh = products.find(p => p.id === prev.id);
+        return fresh || prev;
+      });
+    }
   }, [products]);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [showCart, setShowCart] = useState(false);
@@ -4614,7 +4621,7 @@ const CatalogView = () => {
               const isExactPrices = catalog?.settings?.exact_prices === true;
               const refPriceNum = Number(product.ref_price ?? product.price_ref ?? 0);
               const wholesalePrice = product.custom_wholesale_price_mn || roundPrice(refPriceNum * effectiveRate, isExactPrices);
-              const saleWholesalePriceRefNum = Number(product.sale_wholesale_price_ref || 0);
+              const saleWholesalePriceRefNum = product.classification === 'sale' ? Number(product.sale_wholesale_price_ref || 0) : 0;
               const saleWholesalePrice = product.classification === 'sale' && saleWholesalePriceRefNum > 0 
                 ? roundPrice(saleWholesalePriceRefNum * effectiveRate, isExactPrices) 
                 : null;
@@ -5157,8 +5164,8 @@ const ProductModal = ({
         photos: finalPhotos,
         type_id: updatedData.type_id || null,
         custom_wholesale_price_mn: (updatedData.custom_wholesale_price_mn !== undefined && updatedData.custom_wholesale_price_mn !== null && Number(updatedData.custom_wholesale_price_mn) > 0) ? Number(updatedData.custom_wholesale_price_mn) : null,
-        sale_price: (updatedData.sale_price !== undefined && updatedData.sale_price !== null && Number(updatedData.sale_price) > 0) ? Number(updatedData.sale_price) : null,
-        sale_wholesale_price_ref: (updatedData.sale_wholesale_price_ref !== undefined && updatedData.sale_wholesale_price_ref !== null && Number(updatedData.sale_wholesale_price_ref) > 0) ? Number(updatedData.sale_wholesale_price_ref) : null,
+        sale_price: (updatedData.classification === 'sale' && updatedData.sale_price !== undefined && updatedData.sale_price !== null && Number(updatedData.sale_price) > 0) ? Number(updatedData.sale_price) : null,
+        sale_wholesale_price_ref: (updatedData.classification === 'sale' && updatedData.sale_wholesale_price_ref !== undefined && updatedData.sale_wholesale_price_ref !== null && Number(updatedData.sale_wholesale_price_ref) > 0) ? Number(updatedData.sale_wholesale_price_ref) : null,
         units_per_box: (updatedData.units_per_box !== undefined && updatedData.units_per_box !== null && Number(updatedData.units_per_box) > 0) ? Number(updatedData.units_per_box) : null,
         invoice_name: updatedData.invoice_name?.trim() || null,
         code: updatedData.code?.trim() || null,

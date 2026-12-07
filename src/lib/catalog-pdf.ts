@@ -336,7 +336,7 @@ function getProductPriceDisplay(product: Product, catalog: Catalog) {
 
   const refPriceNum = Number(product.ref_price ?? product.price_ref ?? 0);
   const wholesalePrice = product.custom_wholesale_price_mn || roundPrice(refPriceNum * effectiveRate, isExactPrices);
-  const saleWholesalePriceRefNum = Number(product.sale_wholesale_price_ref || 0);
+  const saleWholesalePriceRefNum = product.classification === 'sale' ? Number(product.sale_wholesale_price_ref || 0) : 0;
   const saleWholesalePrice =
     product.classification === 'sale' && saleWholesalePriceRefNum > 0
       ? roundPrice(saleWholesalePriceRefNum * effectiveRate, isExactPrices)
@@ -366,7 +366,7 @@ function getProductPriceDisplay(product: Product, catalog: Catalog) {
   if (isRetailActive) {
     const isSaleRetail = product.classification === 'sale' && Boolean(product.sale_price);
     const retailMn = isSaleRetail ? Number(product.sale_price) : Number(product.cup_price || 0);
-    const refDisplay = saleWholesalePriceRefNum > 0 ? saleWholesalePriceRefNum : refPriceNum;
+    const refDisplay = isSaleRetail && saleWholesalePriceRefNum > 0 ? saleWholesalePriceRefNum : refPriceNum;
 
     if (catalogCurrency === 'USD') {
       retailMain = `$${(retailMn / (effectiveRate || 1)).toFixed(2)} USD`;

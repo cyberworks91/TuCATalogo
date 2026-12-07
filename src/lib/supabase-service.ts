@@ -1,4 +1,5 @@
 import { useAuthStore } from '../store';
+import { invalidateCachedCatalogProducts } from './catalog-cache';
 
 export const DEFAULT_PRODUCT_TYPES = [
   { id: 'f383fc82-cc48-4132-95dc-d2afaf7a644e', name: 'Comida', emoji: '🥩' },
@@ -783,18 +784,10 @@ const productsClientCache = new Map<string, { products: any[]; timestamp: number
 export function clearProductsClientCache(catalogId?: string) {
   if (catalogId) {
     productsClientCache.delete(catalogId);
-    try {
-      localStorage.removeItem(`app_products_cache_${catalogId.toLowerCase()}`);
-    } catch {}
+    invalidateCachedCatalogProducts(catalogId);
   } else {
     productsClientCache.clear();
-    try {
-      Object.keys(localStorage).forEach(key => {
-        if (key.startsWith('app_products_cache_')) {
-          localStorage.removeItem(key);
-        }
-      });
-    } catch {}
+    invalidateCachedCatalogProducts();
   }
 }
 
@@ -1260,6 +1253,9 @@ export const dbService = {
       const d1Res = await queryD1('SELECT * FROM products WHERE id = ? LIMIT 1', [id]);
       if (d1Res && d1Res.length > 0) {
         const p = d1Res[0];
+        if (!updates.catalog_id && p.catalog_id) {
+          clearProductsClientCache(p.catalog_id);
+        }
         let photos: string[] = [];
         if (typeof p.photos === 'string') {
           try { photos = JSON.parse(p.photos); } catch { photos = [p.photos]; }
