@@ -5367,6 +5367,7 @@ const ProductModal = ({
         sale_price: (updatedData.classification === 'sale' && updatedData.sale_price !== undefined && updatedData.sale_price !== null && Number(updatedData.sale_price) > 0) ? Number(updatedData.sale_price) : null,
         sale_wholesale_price_ref: (updatedData.classification === 'sale' && updatedData.sale_wholesale_price_ref !== undefined && updatedData.sale_wholesale_price_ref !== null && Number(updatedData.sale_wholesale_price_ref) > 0) ? Number(updatedData.sale_wholesale_price_ref) : null,
         units_per_box: (updatedData.units_per_box !== undefined && updatedData.units_per_box !== null && Number(updatedData.units_per_box) > 0) ? Number(updatedData.units_per_box) : null,
+        min_wholesale_qty: Math.max(1, parseInt(String(updatedData.min_wholesale_qty ?? ''), 10) || 1),
         invoice_name: updatedData.invoice_name?.trim() || null,
         code: updatedData.code?.trim() || null,
         extra_codes: cleanedExtraCodes,
@@ -5841,10 +5842,19 @@ const ProductModal = ({
                       </label>
                       <div className="relative">
                         <input 
-                          type="number" min="1" required
+                          type="number" min="1"
+                          placeholder="1"
                           className="w-full px-4 py-2.5 rounded-xl border focus:border-orange-500 outline-none font-bold text-gray-800"
-                          value={formData.min_wholesale_qty || 1}
-                          onChange={e => setFormData({ ...formData, min_wholesale_qty: Math.max(1, parseInt(e.target.value) || 1) })}
+                          value={formData.min_wholesale_qty ?? ''}
+                          onChange={e => {
+                            const val = e.target.value;
+                            if (val === '') {
+                              setFormData({ ...formData, min_wholesale_qty: undefined });
+                            } else {
+                              const parsed = parseInt(val, 10);
+                              setFormData({ ...formData, min_wholesale_qty: isNaN(parsed) ? undefined : Math.max(1, parsed) });
+                            }
+                          }}
                         />
                         <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">
                           unidades
