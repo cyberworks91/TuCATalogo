@@ -4305,8 +4305,14 @@ const CatalogView = () => {
       return;
     }
 
+    const exportableProducts = finalProducts.filter(p => p.classification !== 'out');
+    if (exportableProducts.length === 0) {
+      toast.info('No hay productos disponibles (no agotados) para exportar en el PDF');
+      return;
+    }
+
     const snapshotCatalog = catalog;
-    const snapshotProducts = [...finalProducts];
+    const snapshotProducts = [...exportableProducts];
     const snapshotTypes = [...productTypes];
     const snapshotSortBy = sortBy;
     const snapshotSearch = searchTerm;

@@ -400,7 +400,8 @@ export async function generateCatalogPdf({
   hasActiveFilters = false,
   searchTerm = ''
 }: GenerateCatalogPdfParams): Promise<void> {
-  const { logoAsset, productAssets } = await preloadCatalogImages(catalog, products);
+  const availableProducts = products.filter((p) => p.classification !== 'out');
+  const { logoAsset, productAssets } = await preloadCatalogImages(catalog, availableProducts);
 
   const pdf = new jsPDF({
     orientation: 'portrait',
@@ -480,7 +481,7 @@ export async function generateCatalogPdf({
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(8.2);
     pdf.setTextColor(107, 114, 128);
-    const parts = [viewTitleMap[sortBy], `${products.length} ${products.length === 1 ? 'producto' : 'productos'}`];
+    const parts = [viewTitleMap[sortBy], `${availableProducts.length} ${availableProducts.length === 1 ? 'producto' : 'productos'}`];
     if (searchTerm.trim()) {
       parts.push(`Búsqueda: "${sanitizePdfText(searchTerm)}"`);
     } else if (hasActiveFilters) {
@@ -688,7 +689,7 @@ export async function generateCatalogPdf({
     }
   };
 
-  const groups = buildProductGroups(products, productTypes, sortBy);
+  const groups = buildProductGroups(availableProducts, productTypes, sortBy);
   let lastContentBottomY = currentY;
   let renderedRowCounter = 0;
 
