@@ -81,6 +81,8 @@ import {
   saveCachedCatalog, 
   getCachedCatalogProducts, 
   saveCachedCatalogProducts, 
+  getCachedCatalogSyncSignature,
+  saveCachedCatalogSyncSignature,
   getCachedProductTypes, 
   saveCachedProductTypes 
 } from './lib/catalog-cache';
@@ -3555,7 +3557,7 @@ const CatalogView = () => {
   const [products, setProducts] = useState<Product[]>(() => {
     if (!slug) return [];
     const decodedSlug = decodeURIComponent(slug);
-    return getCachedCatalogProducts(decodedSlug) || [];
+    return getCachedCatalogProducts(decodedSlug) || (catalog?.id ? getCachedCatalogProducts(catalog.id) : null) || [];
   });
 
   const [productTypes, setProductTypes] = useState<ProductType[]>(() => {
@@ -3658,14 +3660,31 @@ const CatalogView = () => {
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const scrolledToProductKeyRef = useRef<string | null>(null);
   const openedProductKeyRef = useRef<string | null>(null);
+  const productsRef = useRef<Product[]>(products);
+  const catalogRef = useRef<Catalog | null>(catalog);
+  const productTypesRef = useRef<ProductType[]>(productTypes);
+  const twoPhaseMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncInFlightRef = useRef<Promise<{ catalog: Catalog | null; products: Product[]; productTypes: ProductType[] }> | null>(null);
   const { user } = useAuthStore();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+
+  useEffect(() => {
+    catalogRef.current = catalog;
+  }, [catalog]);
+
+  useEffect(() => {
+    productTypesRef.current = productTypes;
+  }, [productTypes]);
 
   // Si ya tenemos productos en caché local, iniciar con loading = false (render instantáneo en 0 ms)
   const [loading, setLoading] = useState<boolean>(() => {
     if (!slug) return true;
     const decodedSlug = decodeURIComponent(slug);
-    const cachedProds = getCachedCatalogProducts(decodedSlug);
+    const cachedProds = getCachedCatalogProducts(decodedSlug) || (catalog?.id ? getCachedCatalogProducts(catalog.id) : null);
     return !cachedProds || cachedProds.length === 0;
   });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -3686,17 +3705,212 @@ const CatalogView = () => {
     }
   }, [slug]);
 
-  // Sincronización en segundo plano con la base de datos (Stale-While-Revalidate)
+  const applyFreshProductsInBackground = useCallback((
+    catalogId: string,
+    decodedSlug: string,
+    freshProds: Product[],
+    newSignature: string | null | undefined
+  ) => {
+    if (twoPhaseMoveTimerRef.current) {
+      clearTimeout(twoPhaseMoveTimerRef.current);
+      twoPhaseMoveTimerRef.current = null;
+    }
+
+    const currentProds = productsRef.current;
+    if (currentProds.length > 0) {
+      const freshById = new Map<string, Product>(freshProds.map(p => [p.id, p]));
+      let hasPriceDiff = false;
+      let hasStructureOrCategoryDiff = currentProds.length !== freshProds.length;
+
+      const pricePatchedProds = currentProds.map(existing => {
+        const fresh = freshById.get(existing.id);
+        if (!fresh) {
+          hasStructureOrCategoryDiff = true;
+          return existing;
+        }
+        const rowHasPriceDiff =
+          fresh.ref_price !== existing.ref_price ||
+          fresh.price_ref !== existing.price_ref ||
+          fresh.cup_price !== existing.cup_price ||
+          fresh.sale_price !== existing.sale_price ||
+          fresh.sale_wholesale_price_ref !== existing.sale_wholesale_price_ref ||
+          fresh.custom_wholesale_price_mn !== existing.custom_wholesale_price_mn ||
+          fresh.min_wholesale_qty !== existing.min_wholesale_qty ||
+          fresh.units_per_box !== existing.units_per_box;
+        if (rowHasPriceDiff) {
+          hasPriceDiff = true;
+        }
+        if (
+          fresh.classification !== existing.classification ||
+          fresh.type_id !== existing.type_id ||
+          fresh.is_active !== existing.is_active ||
+          fresh.name !== existing.name ||
+          fresh.code !== existing.code ||
+          fresh.description !== existing.description ||
+          JSON.stringify(fresh.photos || []) !== JSON.stringify(existing.photos || [])
+        ) {
+          hasStructureOrCategoryDiff = true;
+        }
+        return rowHasPriceDiff
+          ? {
+              ...existing,
+              ref_price: fresh.ref_price,
+              price_ref: fresh.price_ref,
+              cup_price: fresh.cup_price,
+              sale_price: fresh.sale_price,
+              sale_wholesale_price_ref: fresh.sale_wholesale_price_ref,
+              custom_wholesale_price_mn: fresh.custom_wholesale_price_mn,
+              min_wholesale_qty: fresh.min_wholesale_qty,
+              units_per_box: fresh.units_per_box
+            }
+          : existing;
+      });
+
+      if (!hasStructureOrCategoryDiff) {
+        for (const f of freshProds) {
+          if (!currentProds.some(c => c.id === f.id)) {
+            hasStructureOrCategoryDiff = true;
+            break;
+          }
+        }
+      }
+
+      if (hasPriceDiff && hasStructureOrCategoryDiff) {
+        // Fase 1: Actualizar precios en pantalla al instante sin mover tarjetas aún
+        setProducts(pricePatchedProds);
+        // Fase 2: Mover de categoría/oferta y agregar/quitar productos nuevos en segundo plano
+        twoPhaseMoveTimerRef.current = setTimeout(() => {
+          setProducts(freshProds);
+          twoPhaseMoveTimerRef.current = null;
+        }, 70);
+      } else if (hasPriceDiff || hasStructureOrCategoryDiff) {
+        setProducts(freshProds);
+      }
+    } else {
+      setProducts(freshProds);
+    }
+
+    saveCachedCatalogProducts(catalogId, decodedSlug, freshProds);
+    if (newSignature) {
+      saveCachedCatalogSyncSignature(catalogId, decodedSlug, newSignature);
+    }
+  }, []);
+
+  const syncCatalogChanges = useCallback(async (options?: {
+    forceFresh?: boolean;
+    fetchTypes?: boolean;
+    allowErrorUI?: boolean;
+    hasInitialCache?: boolean;
+  }): Promise<{ catalog: Catalog | null; products: Product[]; productTypes: ProductType[] }> => {
+    const decodedSlug = slug ? decodeURIComponent(slug) : '';
+    if (!decodedSlug) {
+      return { catalog: catalogRef.current, products: productsRef.current, productTypes: productTypesRef.current };
+    }
+
+    if (syncInFlightRef.current && !options?.forceFresh) {
+      return syncInFlightRef.current;
+    }
+
+    const runSync = async () => {
+      const forceFresh = options?.forceFresh ?? true;
+      const snapshot = await dbService.getCatalogSyncSnapshot(decodedSlug, forceFresh);
+      let foundCatalog = snapshot?.catalog || null;
+
+      if (!foundCatalog) {
+        const allCatalogs = await dbService.getCatalogs(forceFresh);
+        if (Array.isArray(allCatalogs)) {
+          foundCatalog = allCatalogs.find((c: any) =>
+            c.slug === decodedSlug ||
+            c.slug?.toLowerCase() === decodedSlug.toLowerCase() ||
+            c.id === decodedSlug
+          ) || null;
+        }
+      }
+
+      if (!foundCatalog) {
+        if (options?.allowErrorUI && !options?.hasInitialCache && productsRef.current.length === 0) {
+          setErrorMsg('El catálogo solicitado no existe o fue desactivado.');
+        }
+        return { catalog: null, products: productsRef.current, productTypes: productTypesRef.current };
+      }
+
+      if (foundCatalog.is_deleted || foundCatalog.settings?.is_deleted) {
+        setErrorMsg('Este catálogo ha sido desactivado y se encuentra en proceso de eliminación.');
+        setCatalog(null);
+        setLoading(false);
+        return { catalog: null, products: [], productTypes: productTypesRef.current };
+      }
+
+      // Fase 1 inmediata: actualizar catálogo y tasa de cambio en tiempo real
+      const prevCatStr = catalogRef.current ? JSON.stringify(catalogRef.current) : '';
+      const nextCatStr = JSON.stringify(foundCatalog);
+      if (prevCatStr !== nextCatStr) {
+        setCatalog(foundCatalog);
+        setCurrentCatalog(foundCatalog);
+        saveCachedCatalog(decodedSlug, foundCatalog);
+      }
+
+      const cachedSig = getCachedCatalogSyncSignature(foundCatalog.id) || getCachedCatalogSyncSignature(decodedSlug);
+      const hasProductsLoaded = productsRef.current.length > 0;
+      const productsChanged =
+        !hasProductsLoaded ||
+        !snapshot?.signature ||
+        !cachedSig ||
+        snapshot.signature !== cachedSig;
+
+      let resolvedTypes = productTypesRef.current;
+      let resolvedProducts = productsRef.current;
+
+      if (productsChanged) {
+        const [freshProds, fetchedTypes] = await Promise.all([
+          dbService.getProducts(foundCatalog.id, { fresh: forceFresh }),
+          (options?.fetchTypes || resolvedTypes.length === 0)
+            ? dbService.getProductTypes().catch(() => [])
+            : Promise.resolve([])
+        ]);
+
+        if (Array.isArray(fetchedTypes) && fetchedTypes.length > 0) {
+          resolvedTypes = fetchedTypes;
+          setProductTypes(fetchedTypes);
+          saveCachedProductTypes(fetchedTypes);
+        }
+
+        if (Array.isArray(freshProds)) {
+          resolvedProducts = freshProds;
+          applyFreshProductsInBackground(foundCatalog.id, decodedSlug, freshProds, snapshot?.signature);
+        }
+      } else if ((options?.fetchTypes || resolvedTypes.length === 0) && productTypesRef.current.length === 0) {
+        const fetchedTypes = await dbService.getProductTypes().catch(() => []);
+        if (Array.isArray(fetchedTypes) && fetchedTypes.length > 0) {
+          resolvedTypes = fetchedTypes;
+          setProductTypes(fetchedTypes);
+          saveCachedProductTypes(fetchedTypes);
+        }
+      }
+
+      return { catalog: foundCatalog, products: resolvedProducts, productTypes: resolvedTypes };
+    };
+
+    const promise = runSync().finally(() => {
+      if (syncInFlightRef.current === promise) {
+        syncInFlightRef.current = null;
+      }
+    });
+    syncInFlightRef.current = promise;
+    return promise;
+  }, [slug, setCurrentCatalog, applyFreshProductsInBackground]);
+
+  // Sincronización instantánea desde caché + verificación ligera en segundo plano
   useEffect(() => {
     let isMounted = true;
     const decodedSlug = slug ? decodeURIComponent(slug) : '';
     if (!decodedSlug) return;
 
-    // Verificar si ya tenemos datos en caché para no bloquear la pantalla
-    const cachedProds = getCachedCatalogProducts(decodedSlug);
     const cachedCat = getCachedCatalog(decodedSlug);
+    const cachedProds = getCachedCatalogProducts(decodedSlug) || (cachedCat?.id ? getCachedCatalogProducts(cachedCat.id) : null);
+    const hasInitialCache = Boolean(cachedProds && cachedProds.length > 0);
 
-    if (cachedProds && cachedProds.length > 0) {
+    if (hasInitialCache && cachedProds) {
       setProducts(cachedProds);
       setLoading(false);
     } else {
@@ -3711,81 +3925,32 @@ const CatalogView = () => {
     setErrorMsg(null);
     cartLoadedForCatalogRef.current = null;
 
-    const loadData = async () => {
-      try {
-        // 1. SIEMPRE obtener el catálogo fresco de la base de datos para garantizar la TASA DE CAMBIO REAL
-        let foundCatalog = await dbService.getCatalogBySlug(decodedSlug);
-
-        if (!foundCatalog && decodedSlug) {
-          const allCatalogs = await dbService.getCatalogs();
-          if (Array.isArray(allCatalogs)) {
-            foundCatalog = allCatalogs.find((c: any) =>
-              c.slug === decodedSlug ||
-              c.slug?.toLowerCase() === decodedSlug.toLowerCase() ||
-              c.id === decodedSlug
-            ) || null;
-          }
-        }
-
-        if (!isMounted) return;
-
-        if (foundCatalog) {
-          if (foundCatalog.is_deleted || foundCatalog.settings?.is_deleted) {
-            setErrorMsg('Este catálogo ha sido desactivado y se encuentra en proceso de eliminación.');
-            setCatalog(null);
-            setLoading(false);
-            return;
-          }
-
-          // CONDICIÓN CLAVE:
-          // Inmediatamente aplicar la tasa de cambio viva y ajustes de la base de datos.
-          // Al actualizar 'setCatalog(foundCatalog)', React recalcula reactivamente
-          // todos los precios en pantalla a partir del ref_price contra la tasa de cambio viva de la BD.
-          setCatalog(foundCatalog);
-          setCurrentCatalog(foundCatalog);
-          saveCachedCatalog(decodedSlug, foundCatalog);
-
-          // 2. Traer en paralelo los productos y categorías frescos de la base de datos
-          const [prods, types] = await Promise.all([
-            dbService.getProducts(foundCatalog.id),
-            dbService.getProductTypes().catch(() => [])
-          ]);
-
-          if (isMounted) {
-            if (Array.isArray(prods)) {
-              setProducts(prods);
-              saveCachedCatalogProducts(foundCatalog.id, decodedSlug, prods);
-            }
-            if (Array.isArray(types) && types.length > 0) {
-              setProductTypes(types);
-              saveCachedProductTypes(types);
-            }
-            // Si el catálogo no tenía productos, quitar el skeleton de carga
-            setLoading(false);
-          }
-        } else {
-          if (!cachedProds || cachedProds.length === 0) {
-            setErrorMsg('El catálogo solicitado no existe o fue desactivado.');
-          }
-        }
-      } catch (err: any) {
+    syncCatalogChanges({
+      forceFresh: true,
+      fetchTypes: true,
+      allowErrorUI: true,
+      hasInitialCache
+    })
+      .catch((err: any) => {
         console.error('Error al sincronizar catálogo con la base de datos:', err);
-        if (isMounted && (!cachedProds || cachedProds.length === 0)) {
+        if (isMounted && !hasInitialCache && productsRef.current.length === 0) {
           setErrorMsg(err?.message || 'Error al conectar con la base de datos.');
         }
-      } finally {
+      })
+      .finally(() => {
         if (isMounted) {
           setLoading(false);
         }
-      }
-    };
-
-    loadData();
+      });
 
     return () => {
       isMounted = false;
+      if (twoPhaseMoveTimerRef.current) {
+        clearTimeout(twoPhaseMoveTimerRef.current);
+        twoPhaseMoveTimerRef.current = null;
+      }
     };
-  }, [slug, setCurrentCatalog]);
+  }, [slug, setCurrentCatalog, syncCatalogChanges]);
 
   useEffect(() => {
     if (!highlightedProductId) return;
@@ -3854,51 +4019,30 @@ const CatalogView = () => {
     };
   }, [searchParams, products, loading, catalog, slug, searchTerm, filterType, filterClassification, minPrice, maxPrice, minRetailPrice, maxRetailPrice]);
 
-  // Revalidación en vivo cuando el usuario vuelve a enfocar la pestaña o cambia de ventana
+  // Verificación ligera en segundo plano al enfocar la pestaña o periódicamente (solo descarga si hubo cambios)
   useEffect(() => {
     const handleRevalidateOnFocus = () => {
       if (document.visibilityState === 'visible' && slug) {
-        const decodedSlug = decodeURIComponent(slug);
-        dbService.getCatalogBySlug(decodedSlug).then(freshCat => {
-          if (freshCat) {
-            setCatalog(freshCat);
-            setCurrentCatalog(freshCat);
-            saveCachedCatalog(decodedSlug, freshCat);
-            // Sincronizar productos frescos
-            dbService.getProducts(freshCat.id).then(freshProds => {
-              if (freshProds && Array.isArray(freshProds)) {
-                setProducts(freshProds);
-                saveCachedCatalogProducts(freshCat.id, decodedSlug, freshProds);
-              }
-            }).catch(() => {});
-          }
-        }).catch(() => {});
+        void syncCatalogChanges({ forceFresh: true }).catch(() => {});
       }
     };
 
     window.addEventListener('focus', handleRevalidateOnFocus);
     document.addEventListener('visibilitychange', handleRevalidateOnFocus);
 
-    // Sondeo de seguridad cada 20 segundos para asegurar que si el admin cambia la tasa, se actualice en vivo
-    const liveExchangeInterval = setInterval(() => {
+    // Chequeo mínimo cada 15 segundos mientras la pestaña esté visible
+    const liveSyncInterval = setInterval(() => {
       if (document.visibilityState === 'visible' && slug) {
-        const decodedSlug = decodeURIComponent(slug);
-        dbService.getCatalogBySlug(decodedSlug).then(freshCat => {
-          if (freshCat) {
-            setCatalog(freshCat);
-            setCurrentCatalog(freshCat);
-            saveCachedCatalog(decodedSlug, freshCat);
-          }
-        }).catch(() => {});
+        void syncCatalogChanges({ forceFresh: true }).catch(() => {});
       }
-    }, 20000);
+    }, 15000);
 
     return () => {
       window.removeEventListener('focus', handleRevalidateOnFocus);
       document.removeEventListener('visibilitychange', handleRevalidateOnFocus);
-      clearInterval(liveExchangeInterval);
+      clearInterval(liveSyncInterval);
     };
-  }, [slug, setCurrentCatalog]);
+  }, [slug, syncCatalogChanges]);
 
   if (loading) {
     return (
@@ -4085,81 +4229,98 @@ const CatalogView = () => {
     );
   }
 
-  const filteredProducts = products.filter(p => {
-    // Active filter
-    if (!p.is_active) return false;
-
-    // Basic availability filter
-    if (p.classification === 'out' && p.out_of_stock_at) {
-      const outDate = new Date(p.out_of_stock_at);
-      const now = new Date();
-      const diffDays = Math.ceil((now.getTime() - outDate.getTime()) / (1000 * 60 * 60 * 24));
-      if (diffDays > 15) return false;
+  const filterAndSortCatalogProducts = (
+    sourceProducts: Product[],
+    sourceCatalog: Catalog,
+    sourceTypes: ProductType[],
+    opts: {
+      searchTerm: string;
+      filterType: string;
+      filterClassification: string;
+      minPrice: number;
+      maxPrice: number;
+      minRetailPrice: number;
+      maxRetailPrice: number;
+      sortBy: 'classification' | 'type' | 'alphabetical';
     }
+  ) => {
+    return sourceProducts.filter(p => {
+      if (!p.is_active) return false;
 
-    // Search filter
-    if (
-      searchTerm &&
-      !(p.name || '').toLowerCase().includes(searchTerm.toLowerCase()) &&
-      !(p.description || '').toLowerCase().includes(searchTerm.toLowerCase())
-    ) {
-      return false;
-    }
+      if (p.classification === 'out' && p.out_of_stock_at) {
+        const outDate = new Date(p.out_of_stock_at);
+        const now = new Date();
+        const diffDays = Math.ceil((now.getTime() - outDate.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDays > 15) return false;
+      }
 
-    // Type filter (labeled as Clasificación)
-    if (filterType !== 'all' && p.type_id !== filterType) {
-      return false;
-    }
+      if (
+        opts.searchTerm &&
+        !(p.name || '').toLowerCase().includes(opts.searchTerm.toLowerCase()) &&
+        !(p.description || '').toLowerCase().includes(opts.searchTerm.toLowerCase())
+      ) {
+        return false;
+      }
 
-    // Classification filter (labeled as Estado)
-    if (filterClassification !== 'all' && p.classification !== filterClassification) {
-      return false;
-    }
+      if (opts.filterType !== 'all' && p.type_id !== opts.filterType) {
+        return false;
+      }
 
-    // Price filter (Wholesale)
-    const effectiveRate = (Number(catalog?.exchange_rate) || 1) + (Number(catalog?.settings?.exchange_rate_margin) || 0);
-    const isExact = catalog?.settings?.exact_prices === true;
-    const wholesalePrice = p.custom_wholesale_price_mn || roundPrice(p.ref_price * effectiveRate, isExact);
-    const saleWholesalePrice = p.classification === 'sale' && p.sale_wholesale_price_ref 
-      ? roundPrice(p.sale_wholesale_price_ref * effectiveRate, isExact) 
-      : null;
-    const currentWholesalePrice = saleWholesalePrice || wholesalePrice;
+      if (opts.filterClassification !== 'all' && p.classification !== opts.filterClassification) {
+        return false;
+      }
 
-    if (minPrice > 0 && currentWholesalePrice < minPrice) {
-      return false;
-    }
-    if (maxPrice > 0 && currentWholesalePrice > maxPrice) {
-      return false;
-    }
+      const effectiveRate = (Number(sourceCatalog?.exchange_rate) || 1) + (Number(sourceCatalog?.settings?.exchange_rate_margin) || 0);
+      const isExact = sourceCatalog?.settings?.exact_prices === true;
+      const wholesalePrice = p.custom_wholesale_price_mn || roundPrice(p.ref_price * effectiveRate, isExact);
+      const saleWholesalePrice = p.classification === 'sale' && p.sale_wholesale_price_ref
+        ? roundPrice(p.sale_wholesale_price_ref * effectiveRate, isExact)
+        : null;
+      const currentWholesalePrice = saleWholesalePrice || wholesalePrice;
 
-    // Price filter (Retail)
-    const currentRetailPrice = p.classification === 'sale' && p.sale_price ? p.sale_price : p.cup_price;
-    if (minRetailPrice > 0 && currentRetailPrice < minRetailPrice) {
-      return false;
-    }
-    if (maxRetailPrice > 0 && currentRetailPrice > maxRetailPrice) {
-      return false;
-    }
+      if (opts.minPrice > 0 && currentWholesalePrice < opts.minPrice) {
+        return false;
+      }
+      if (opts.maxPrice > 0 && currentWholesalePrice > opts.maxPrice) {
+        return false;
+      }
 
-    return true;
-  }).sort((a, b) => {
-    if (sortBy === 'alphabetical') {
+      const currentRetailPrice = p.classification === 'sale' && p.sale_price ? p.sale_price : p.cup_price;
+      if (opts.minRetailPrice > 0 && currentRetailPrice < opts.minRetailPrice) {
+        return false;
+      }
+      if (opts.maxRetailPrice > 0 && currentRetailPrice > opts.maxRetailPrice) {
+        return false;
+      }
+
+      return true;
+    }).sort((a, b) => {
+      if (opts.sortBy === 'alphabetical') {
+        return a.name.localeCompare(b.name);
+      }
+
+      const priority = { sale: 0, new: 1, stock: 2, out: 3 };
+      const pA = priority[a.classification as keyof typeof priority] ?? 2;
+      const pB = priority[b.classification as keyof typeof priority] ?? 2;
+      if (pA !== pB) return pA - pB;
+
+      const typeA = sourceTypes.find(t => t.id === a.type_id)?.name || '';
+      const typeB = sourceTypes.find(t => t.id === b.type_id)?.name || '';
+      if (typeA !== typeB) return typeA.localeCompare(typeB);
+
       return a.name.localeCompare(b.name);
-    }
-    
-    // 1. Classification Priority (Sale > New > Normal > Out)
-    const priority = { sale: 0, new: 1, stock: 2, out: 3 };
-    const pA = priority[a.classification as keyof typeof priority] ?? 2;
-    const pB = priority[b.classification as keyof typeof priority] ?? 2;
-    if (pA !== pB) return pA - pB;
+    });
+  };
 
-    // 2. Category Sort
-    const typeA = productTypes.find(t => t.id === a.type_id)?.name || '';
-    const typeB = productTypes.find(t => t.id === b.type_id)?.name || '';
-    if (typeA !== typeB) return typeA.localeCompare(typeB);
-    
-    // 3. Alphabetical secondary sort
-    return a.name.localeCompare(b.name);
+  const filteredProducts = filterAndSortCatalogProducts(products, catalog, productTypes, {
+    searchTerm,
+    filterType,
+    filterClassification,
+    minPrice,
+    maxPrice,
+    minRetailPrice,
+    maxRetailPrice,
+    sortBy
   });
 
   // Todos los productos se muestran de inmediato; la carga optimizada por buffer y prioridad aplica a las imágenes
@@ -4305,37 +4466,66 @@ const CatalogView = () => {
       return;
     }
 
-    const exportableProducts = finalProducts.filter(p => p.classification !== 'out');
-    if (exportableProducts.length === 0) {
-      toast.info('No hay productos disponibles (no agotados) para exportar en el PDF');
-      return;
-    }
-
-    const snapshotCatalog = catalog;
-    const snapshotProducts = [...exportableProducts];
-    const snapshotTypes = [...productTypes];
-    const snapshotSortBy = sortBy;
-    const snapshotSearch = searchTerm;
+    const filterSnapshot = {
+      searchTerm,
+      filterType,
+      filterClassification,
+      minPrice,
+      maxPrice,
+      minRetailPrice,
+      maxRetailPrice,
+      sortBy
+    };
     const hasActiveFilters =
-      filterType !== 'all' ||
-      filterClassification !== 'all' ||
-      minPrice > 0 ||
-      maxPrice > 0 ||
-      minRetailPrice > 0 ||
-      maxRetailPrice > 0;
+      filterSnapshot.filterType !== 'all' ||
+      filterSnapshot.filterClassification !== 'all' ||
+      filterSnapshot.minPrice > 0 ||
+      filterSnapshot.maxPrice > 0 ||
+      filterSnapshot.minRetailPrice > 0 ||
+      filterSnapshot.maxRetailPrice > 0;
+
+    const fallbackCatalog = catalog;
+    const fallbackProducts = [...finalProducts];
+    const fallbackTypes = [...productTypes];
 
     setIsGeneratingCatalogPdf(true);
     toast.info('Descargando PDF del catálogo', { duration: 2500 });
 
     void (async () => {
       try {
+        let latestCatalog = fallbackCatalog;
+        let latestProducts = fallbackProducts;
+        let latestTypes = fallbackTypes;
+
+        try {
+          const synced = await syncCatalogChanges({ forceFresh: true, fetchTypes: true });
+          if (synced.catalog) {
+            latestCatalog = synced.catalog;
+            latestTypes = synced.productTypes.length > 0 ? synced.productTypes : fallbackTypes;
+            latestProducts = filterAndSortCatalogProducts(
+              synced.products,
+              synced.catalog,
+              latestTypes,
+              filterSnapshot
+            );
+          }
+        } catch (syncError) {
+          console.warn('No se pudo verificar cambios antes del PDF, usando datos actuales:', syncError);
+        }
+
+        const exportableProducts = latestProducts.filter(p => p.classification !== 'out');
+        if (exportableProducts.length === 0) {
+          toast.info('No hay productos disponibles (no agotados) para exportar en el PDF');
+          return;
+        }
+
         await generateCatalogPdf({
-          catalog: snapshotCatalog,
-          products: snapshotProducts,
-          productTypes: snapshotTypes,
-          sortBy: snapshotSortBy,
+          catalog: latestCatalog,
+          products: exportableProducts,
+          productTypes: latestTypes,
+          sortBy: filterSnapshot.sortBy,
           hasActiveFilters,
-          searchTerm: snapshotSearch
+          searchTerm: filterSnapshot.searchTerm
         });
       } catch (error) {
         console.error('Error al generar PDF del catálogo:', error);

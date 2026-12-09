@@ -3,10 +3,12 @@ import { Catalog, Product, ProductType } from '../types';
 // In-memory L1 cache for instant sub-millisecond retrieval
 const catalogMemoryCache = new Map<string, Catalog>();
 const productsMemoryCache = new Map<string, Product[]>();
+const catalogSyncSignatureCache = new Map<string, string>();
 let productTypesMemoryCache: ProductType[] | null = null;
 
 const CATALOG_CACHE_PREFIX = 'app_catalog_cache_';
 const PRODUCTS_CACHE_PREFIX = 'app_products_cache_';
+const CATALOG_SYNC_SIG_PREFIX = 'app_catalog_sync_sig_';
 const PRODUCT_TYPES_CACHE_KEY = 'app_product_types_cache';
 
 /**
@@ -130,12 +132,42 @@ export function saveCachedCatalogProducts(catalogId: string, slug: string, produ
   }
 }
 
+export function getCachedCatalogSyncSignature(catalogIdOrSlug: string): string | null {
+  if (!catalogIdOrSlug) return null;
+  const key = catalogIdOrSlug.toLowerCase().trim();
+  if (catalogSyncSignatureCache.has(key)) {
+    return catalogSyncSignatureCache.get(key)!;
+  }
+  try {
+    const val = localStorage.getItem(`${CATALOG_SYNC_SIG_PREFIX}${key}`);
+    if (val) {
+      catalogSyncSignatureCache.set(key, val);
+      return val;
+    }
+  } catch {}
+  return null;
+}
+
+export function saveCachedCatalogSyncSignature(catalogId: string, slug: string, signature: string | null | undefined): void {
+  if (!signature) return;
+  const idKey = catalogId ? catalogId.toLowerCase().trim() : '';
+  const slugKey = slug ? slug.toLowerCase().trim() : '';
+  if (idKey) {
+    catalogSyncSignatureCache.set(idKey, signature);
+    try { localStorage.setItem(`${CATALOG_SYNC_SIG_PREFIX}${idKey}`, signature); } catch {}
+  }
+  if (slugKey) {
+    catalogSyncSignatureCache.set(slugKey, signature);
+    try { localStorage.setItem(`${CATALOG_SYNC_SIG_PREFIX}${slugKey}`, signature); } catch {}
+  }
+}
+
 export function invalidateCachedCatalogProducts(catalogIdOrSlug?: string): void {
   if (!catalogIdOrSlug) {
-    productsMemoryCache.clear();
+    catalogSyncSignatureCache.clear();
     try {
       Object.keys(localStorage).forEach(key => {
-        if (key.startsWith(PRODUCTS_CACHE_PREFIX)) {
+        if (key.startsWith(CATALOG_SYNC_SIG_PREFIX)) {
           localStorage.removeItem(key);
         }
       });
@@ -144,15 +176,15 @@ export function invalidateCachedCatalogProducts(catalogIdOrSlug?: string): void 
   }
 
   const key = catalogIdOrSlug.toLowerCase().trim();
-  const keysToRemove = new Set<string>([key]);
+  const keysToInvalidate = new Set<string>([key]);
   const cachedCat = getCachedCatalog(key);
-  if (cachedCat?.id) keysToRemove.add(cachedCat.id.toLowerCase().trim());
-  if (cachedCat?.slug) keysToRemove.add(cachedCat.slug.toLowerCase().trim());
+  if (cachedCat?.id) keysToInvalidate.add(cachedCat.id.toLowerCase().trim());
+  if (cachedCat?.slug) keysToInvalidate.add(cachedCat.slug.toLowerCase().trim());
 
-  keysToRemove.forEach(k => {
-    productsMemoryCache.delete(k);
+  keysToInvalidate.forEach(k => {
+    catalogSyncSignatureCache.delete(k);
     try {
-      localStorage.removeItem(`${PRODUCTS_CACHE_PREFIX}${k}`);
+      localStorage.removeItem(`${CATALOG_SYNC_SIG_PREFIX}${k}`);
     } catch {}
   });
 }

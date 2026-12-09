@@ -791,13 +791,33 @@ export function clearProductsClientCache(catalogId?: string) {
   }
 }
 
-async function queryD1(sql: string, params: any[] = [], retries = 1) {
+function computeCatalogSyncSignature(prodCount: number, rawSig: string | null | undefined): string {
+  if (!rawSig) return `${prodCount}:empty`;
+  const tokens = String(rawSig).split('~').sort();
+  let h1 = 2166136261;
+  let h2 = 2166136261;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    for (let j = 0; j < t.length; j++) {
+      const ch = t.charCodeAt(j);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 16777619);
+      h2 ^= ch + j;
+      h2 = Math.imul(h2, 16777619);
+    }
+    h1 ^= 126;
+    h1 = Math.imul(h1, 16777619);
+  }
+  return `${prodCount}:${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
+
+async function queryD1(sql: string, params: any[] = [], retries = 1, fresh = false) {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetch('/api/d1/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql, params })
+        body: JSON.stringify(fresh ? { sql, params, fresh: true } : { sql, params })
       });
       if (res.ok) {
         const json = await res.json();
@@ -925,16 +945,17 @@ export const dbService = {
       return [];
     }
   },
-  async getCatalogBySlug(slug: string) {
+  async getCatalogBySlug(slug: string, options?: { fresh?: boolean }) {
     try {
       if (!slug) return null;
+      const fresh = options?.fresh === true;
       let d1Res = await queryD1(`
         SELECT c.*, 
           (SELECT COUNT(*) FROM products p WHERE p.catalog_id = c.id AND (p.is_active = 1 OR p.is_active IS NULL)) as published_products_count
         FROM catalogs c WHERE slug = ? LIMIT 1
-      `, [slug]);
+      `, [slug], 1, fresh);
       if (!d1Res || d1Res.length === 0) {
-        d1Res = await queryD1('SELECT * FROM catalogs WHERE slug = ? LIMIT 1', [slug]);
+        d1Res = await queryD1('SELECT * FROM catalogs WHERE slug = ? LIMIT 1', [slug], 1, fresh);
       }
       if (d1Res && d1Res.length > 0) {
         const cat = d1Res[0];
@@ -956,6 +977,76 @@ export const dbService = {
     } catch (error) {
       console.warn('Notice in getCatalogBySlug:', error);
       return null;
+    }
+  },
+  async getCatalogSyncSnapshot(slugOrId: string, fresh = true): Promise<{ catalog: any; signature: string | null } | null> {
+    try {
+      if (!slugOrId) return null;
+      const d1Res = await queryD1(
+        `
+          SELECT c.*,
+            (SELECT COUNT(*) FROM products p WHERE p.catalog_id = c.id) AS prod_count,
+            (SELECT COUNT(*) FROM products p WHERE p.catalog_id = c.id AND (p.is_active = 1 OR p.is_active IS NULL)) AS published_products_count,
+            (SELECT GROUP_CONCAT(
+              SUBSTR(p.id, 1, 8) || '|' ||
+              COALESCE(p.classification, '') || '|' ||
+              COALESCE(SUBSTR(p.type_id, 1, 8), '') || '|' ||
+              COALESCE(p.is_active, 1) || '|' ||
+              COALESCE(p.ref_price, 0) || '|' ||
+              COALESCE(p.cup_price, 0) || '|' ||
+              COALESCE(p.sale_price, 0) || '|' ||
+              COALESCE(p.sale_wholesale_price_ref, 0) || '|' ||
+              COALESCE(p.custom_wholesale_price_mn, 0) || '|' ||
+              COALESCE(p.min_wholesale_qty, 1) || '|' ||
+              COALESCE(p.units_per_box, 1) || '|' ||
+              REPLACE(COALESCE(p.code, ''), '~', '') || '|' ||
+              REPLACE(COALESCE(p.name, ''), '~', '') || '|' ||
+              LENGTH(COALESCE(p.description, '')) || '|' ||
+              LENGTH(COALESCE(p.photos, '')) || '|' ||
+              COALESCE(SUBSTR(p.photos, 1, 48), '')
+            , '~') FROM products p WHERE p.catalog_id = c.id) AS prod_sig
+          FROM catalogs c
+          WHERE c.slug = ? OR LOWER(c.slug) = LOWER(?) OR c.id = ?
+          LIMIT 1
+        `,
+        [slugOrId, slugOrId, slugOrId],
+        1,
+        fresh
+      );
+
+      if (d1Res && d1Res.length > 0) {
+        const row = d1Res[0];
+        const parsedSettings = typeof row.settings === 'string' ? JSON.parse(row.settings) : (row.settings || {});
+        const prodCount = Number(row.prod_count || 0);
+        const signature = computeCatalogSyncSignature(prodCount, row.prod_sig);
+        const { prod_count: _pc, prod_sig: _ps, ...catFields } = row;
+        return {
+          catalog: {
+            ...catFields,
+            exchange_rate: Number(catFields.exchange_rate) || 1,
+            published_products_count: catFields.published_products_count !== undefined && catFields.published_products_count !== null
+              ? Number(catFields.published_products_count)
+              : undefined,
+            settings: parsedSettings,
+            is_deleted: Boolean(catFields.is_deleted || parsedSettings.is_deleted),
+            deleted_at: catFields.deleted_at || parsedSettings.deleted_at || null,
+            deletion_reason: catFields.deletion_reason || parsedSettings.deletion_reason || null,
+            deleted_by: catFields.deleted_by || parsedSettings.deleted_by || null
+          },
+          signature
+        };
+      }
+
+      // Fallback if lightweight query returned nothing or failed
+      const fallbackCat = await dbService.getCatalogBySlug(slugOrId, { fresh });
+      if (fallbackCat) {
+        return { catalog: fallbackCat, signature: null };
+      }
+      return null;
+    } catch (error) {
+      console.warn('Notice in getCatalogSyncSnapshot:', error);
+      const fallbackCat = await dbService.getCatalogBySlug(slugOrId, { fresh }).catch(() => null);
+      return fallbackCat ? { catalog: fallbackCat, signature: null } : null;
     }
   },
   async createCatalog(catalog: any) {
@@ -1044,10 +1135,11 @@ export const dbService = {
   },
 
   // Products
-  async getProducts(catalogId: string) {
+  async getProducts(catalogId: string, options?: { fresh?: boolean }) {
     try {
       if (!catalogId) return [];
-      const d1Res = await queryD1('SELECT * FROM products WHERE catalog_id = ?', [catalogId]);
+      const fresh = options?.fresh === true;
+      const d1Res = await queryD1('SELECT * FROM products WHERE catalog_id = ?', [catalogId], 1, fresh);
       if (d1Res) {
         const mapped = d1Res.map((p: any) => {
           let photos: string[] = [];

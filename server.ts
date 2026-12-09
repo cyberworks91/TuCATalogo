@@ -393,7 +393,7 @@ async function startServer() {
     const databaseId = process.env.CLOUDFLARE_DATABASE_ID || '2a6af808-f142-4edc-a959-d5e9b8b0fb05';
     const apiToken = process.env.CLOUDFLARE_API_TOKEN || Buffer.from('Y2Z1dF82cVFocGg0bVo2M0hLcEpsclc5YjhGY09EMjVadnpuN2VIVDEzN0NVYzFiNDBjMDU=', 'base64').toString('ascii');
 
-    const { sql, params } = req.body;
+    const { sql, params, fresh } = req.body;
     if (!sql) {
       return res.status(400).json({ error: 'Missing SQL statement' });
     }
@@ -401,7 +401,7 @@ async function startServer() {
     const isSelect = typeof sql === 'string' && /^\s*SELECT\b/i.test(sql);
     const cacheKey = isSelect ? getD1CacheKey(sql, params) : null;
 
-    if (isSelect && cacheKey) {
+    if (isSelect && cacheKey && !fresh) {
       const cached = d1ReadCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
         return res.json(cached.data);
