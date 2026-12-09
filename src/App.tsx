@@ -4254,12 +4254,16 @@ const CatalogView = () => {
         if (diffDays > 15) return false;
       }
 
-      if (
-        opts.searchTerm &&
-        !(p.name || '').toLowerCase().includes(opts.searchTerm.toLowerCase()) &&
-        !(p.description || '').toLowerCase().includes(opts.searchTerm.toLowerCase())
-      ) {
-        return false;
+      const trimmedSearch = (opts.searchTerm || '').trim().toLowerCase();
+      if (trimmedSearch) {
+        const matchesName = (p.name || '').toLowerCase().includes(trimmedSearch);
+        const matchesDesc = stripProductMetaTags(p.description || '').toLowerCase().includes(trimmedSearch);
+        const matchesCode = p.code ? String(p.code).toLowerCase().includes(trimmedSearch) : false;
+        const extraCodesList = parseProductExtraCodes(p.extra_codes, p.description);
+        const matchesExtraCode = extraCodesList.some(ec => (ec.code || '').toLowerCase().includes(trimmedSearch));
+        if (!matchesName && !matchesDesc && !matchesCode && !matchesExtraCode) {
+          return false;
+        }
       }
 
       if (opts.filterType !== 'all' && p.type_id !== opts.filterType) {
@@ -4596,7 +4600,7 @@ const CatalogView = () => {
                     <input 
                       autoFocus
                       type="text"
-                      placeholder="Buscar Producto... 🔍"
+                      placeholder="Buscar por nombre o código... 🔍"
                       value={searchTerm}
                       onChange={e => setSearchTerm(e.target.value)}
                       onBlur={() => !searchTerm && setIsSearchOpen(false)}
