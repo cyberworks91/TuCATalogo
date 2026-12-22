@@ -3665,8 +3665,20 @@ const CatalogView = () => {
   const productTypesRef = useRef<ProductType[]>(productTypes);
   const twoPhaseMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncInFlightRef = useRef<Promise<{ catalog: Catalog | null; products: Product[]; productTypes: ProductType[] }> | null>(null);
+  const pdfLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pdfLongPressTriggeredRef = useRef(false);
+  const isGeneratingPdfRef = useRef(false);
   const { user } = useAuthStore();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    return () => {
+      if (pdfLongPressTimerRef.current) {
+        clearTimeout(pdfLongPressTimerRef.current);
+        pdfLongPressTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     productsRef.current = products;
@@ -4463,10 +4475,16 @@ const CatalogView = () => {
     }
   };
 
-  const handleDownloadCatalogPdf = () => {
-    if (!catalog || isGeneratingCatalogPdf) return;
+  const handleDownloadCatalogPdf = (
+    layout: 'grid' | 'list' = 'grid',
+    options?: { silent?: boolean }
+  ) => {
+    const isSilent = options?.silent === true;
+    if (!catalog || isGeneratingPdfRef.current) return;
     if (finalProducts.length === 0) {
-      toast.info('No hay productos para exportar con los filtros actuales');
+      if (!isSilent) {
+        toast.info('No hay productos para exportar con los filtros actuales');
+      }
       return;
     }
 
@@ -4492,8 +4510,11 @@ const CatalogView = () => {
     const fallbackProducts = [...finalProducts];
     const fallbackTypes = [...productTypes];
 
-    setIsGeneratingCatalogPdf(true);
-    toast.info('Descargando PDF del catálogo', { duration: 2500 });
+    isGeneratingPdfRef.current = true;
+    if (!isSilent) {
+      setIsGeneratingCatalogPdf(true);
+      toast.info('Descargando PDF del catálogo', { duration: 2500 });
+    }
 
     void (async () => {
       try {
@@ -4519,7 +4540,9 @@ const CatalogView = () => {
 
         const exportableProducts = latestProducts.filter(p => p.classification !== 'out');
         if (exportableProducts.length === 0) {
-          toast.info('No hay productos disponibles (no agotados) para exportar en el PDF');
+          if (!isSilent) {
+            toast.info('No hay productos disponibles (no agotados) para exportar en el PDF');
+          }
           return;
         }
 
@@ -4529,15 +4552,48 @@ const CatalogView = () => {
           productTypes: latestTypes,
           sortBy: filterSnapshot.sortBy,
           hasActiveFilters,
-          searchTerm: filterSnapshot.searchTerm
+          searchTerm: filterSnapshot.searchTerm,
+          layout
         });
       } catch (error) {
         console.error('Error al generar PDF del catálogo:', error);
-        toast.error('Ocurrió un error al generar el PDF del catálogo');
+        if (!isSilent) {
+          toast.error('Ocurrió un error al generar el PDF del catálogo');
+        }
       } finally {
-        setIsGeneratingCatalogPdf(false);
+        isGeneratingPdfRef.current = false;
+        if (!isSilent) {
+          setIsGeneratingCatalogPdf(false);
+        }
       }
     })();
+  };
+
+  const clearPdfLongPress = () => {
+    if (pdfLongPressTimerRef.current) {
+      clearTimeout(pdfLongPressTimerRef.current);
+      pdfLongPressTimerRef.current = null;
+    }
+  };
+
+  const handlePdfPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!catalog || finalProducts.length === 0 || isGeneratingPdfRef.current) return;
+    clearPdfLongPress();
+    pdfLongPressTriggeredRef.current = false;
+    pdfLongPressTimerRef.current = setTimeout(() => {
+      pdfLongPressTimerRef.current = null;
+      pdfLongPressTriggeredRef.current = true;
+      handleDownloadCatalogPdf('list', { silent: true });
+    }, 3000);
+  };
+
+  const handlePdfClick = () => {
+    if (pdfLongPressTriggeredRef.current) {
+      pdfLongPressTriggeredRef.current = false;
+      return;
+    }
+    handleDownloadCatalogPdf('grid');
   };
 
   return (
@@ -4787,10 +4843,15 @@ const CatalogView = () => {
             </button>
             <button
               type="button"
-              onClick={handleDownloadCatalogPdf}
+              onClick={handlePdfClick}
+              onPointerDown={handlePdfPointerDown}
+              onPointerUp={clearPdfLongPress}
+              onPointerLeave={clearPdfLongPress}
+              onPointerCancel={clearPdfLongPress}
+              onContextMenu={e => e.preventDefault()}
               disabled={isGeneratingCatalogPdf || finalProducts.length === 0}
               className={cn(
-                "p-2 rounded-xl transition-all",
+                "p-2 rounded-xl transition-all select-none",
                 isGeneratingCatalogPdf
                   ? "bg-orange-600 text-white shadow-lg cursor-wait"
                   : finalProducts.length === 0
@@ -10558,23 +10619,27 @@ const AuthPage = ({ type }: { type: 'login' | 'register' }) => {
           toast.error('Usuario o contraseña incorrectos');
         }
       } else {
-        const isSuperAdmin = email.toLowerCase() === 'frandyj91@gmail.com';
-        const regRes = await authService.register(email, password, {
-          username,
-          full_name: fullName,
-          phone,
+        const cleanEmail = email.trim();
+        const cleanUsername = username.trim();
+        const cleanFullName = fullName.trim();
+        const cleanPhone = phone.trim();
+        const isSuperAdmin = cleanEmail.toLowerCase() === 'frandyj91@gmail.com';
+        const regRes = await authService.register(cleanEmail, password, {
+          username: cleanUsername,
+          full_name: cleanFullName,
+          phone: cleanPhone,
           role: isSuperAdmin ? 'superadmin' : 'user'
         });
 
-        // Create registered profile object for instant login
+        const serverUser = (regRes as any)?.session?.user;
         const registeredUser: User = {
-          id: regRes?.user?.id || `usr_${Date.now()}`,
-          email,
-          username,
-          full_name: fullName || username,
-          phone,
-          role: isSuperAdmin ? 'superadmin' : 'user',
-          catalog_id: null
+          id: serverUser?.id || regRes?.user?.id || `usr_${Date.now()}`,
+          email: serverUser?.email || cleanEmail,
+          username: serverUser?.username || cleanUsername,
+          full_name: serverUser?.full_name || cleanFullName || cleanUsername,
+          phone: serverUser?.phone ?? cleanPhone,
+          role: serverUser?.role || (isSuperAdmin ? 'superadmin' : 'user'),
+          catalog_id: serverUser?.catalog_id ?? null
         };
 
         try {
@@ -10592,7 +10657,7 @@ const AuthPage = ({ type }: { type: 'login' | 'register' }) => {
         navigate(destination);
       }
     } catch (error: any) {
-      toast.error(error.message || 'Error');
+      toast.error(error?.message || 'Error al registrar usuario');
     } finally {
       setLoading(false);
     }

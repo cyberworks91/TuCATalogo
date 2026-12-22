@@ -16,7 +16,10 @@ CREATE TABLE IF NOT EXISTS profiles (
   email TEXT,
   company_name TEXT,
   is_active INTEGER DEFAULT 1,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  created_by TEXT,
+  avatar_url TEXT,
+  gestor TEXT
 );
 
 CREATE TABLE IF NOT EXISTS catalogs (

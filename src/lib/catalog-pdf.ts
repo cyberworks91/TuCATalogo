@@ -1,9 +1,11 @@
 import jsPDF from 'jspdf';
 import { Catalog, Product, ProductType } from '../types';
-import { formatPrice, getImageUrl, roundPrice } from './utils';
+import { formatPrice, getImageUrl, roundPrice, stripProductMetaTags } from './utils';
 import { drawWatermarkOnCanvas, loadHtmlImage } from './image-watermark';
 
 export type CatalogSortView = 'classification' | 'type' | 'alphabetical';
+
+export type CatalogPdfLayout = 'grid' | 'list';
 
 interface GenerateCatalogPdfParams {
   catalog: Catalog;
@@ -12,6 +14,7 @@ interface GenerateCatalogPdfParams {
   sortBy: CatalogSortView;
   hasActiveFilters?: boolean;
   searchTerm?: string;
+  layout?: CatalogPdfLayout;
 }
 
 interface LoadedImageAsset {
@@ -186,11 +189,20 @@ async function fetchHighQualityImageAsset(
 async function preloadCatalogImages(
   catalog: Catalog,
   products: Product[],
-  concurrency = 6
+  options?: {
+    concurrency?: number;
+    productWidth?: number;
+    productTargetPx?: number;
+    applyWatermark?: boolean;
+  }
 ): Promise<{
   logoAsset: LoadedImageAsset | null;
   productAssets: Map<string, LoadedImageAsset>;
 }> {
+  const concurrency = options?.concurrency ?? 6;
+  const productWidth = options?.productWidth ?? 900;
+  const productTargetPx = options?.productTargetPx ?? 720;
+  const applyWatermark = options?.applyWatermark ?? true;
   const productAssets = new Map<string, LoadedImageAsset>();
   const urlCache = new Map<string, LoadedImageAsset | null>();
 
@@ -204,7 +216,7 @@ async function preloadCatalogImages(
     : null;
 
   let watermarkImg: HTMLImageElement | null = null;
-  if (logoAsset?.dataUrl) {
+  if (applyWatermark && logoAsset?.dataUrl) {
     try {
       watermarkImg = await loadHtmlImage(logoAsset.dataUrl, false);
     } catch {
@@ -236,10 +248,10 @@ async function preloadCatalogImages(
       const asset = await fetchHighQualityImageAsset(
         entry.url,
         {
-          width: 900,
+          width: productWidth,
           mode: 'cover',
           format: 'JPEG',
-          targetPx: 720
+          targetPx: productTargetPx
         },
         watermarkImg
       );
@@ -398,10 +410,28 @@ export async function generateCatalogPdf({
   productTypes,
   sortBy,
   hasActiveFilters = false,
-  searchTerm = ''
+  searchTerm = '',
+  layout = 'grid'
 }: GenerateCatalogPdfParams): Promise<void> {
+  const isListLayout = layout === 'list';
   const availableProducts = products.filter((p) => p.classification !== 'out');
-  const { logoAsset, productAssets } = await preloadCatalogImages(catalog, availableProducts);
+  const { logoAsset, productAssets } = await preloadCatalogImages(
+    catalog,
+    availableProducts,
+    isListLayout
+      ? {
+          concurrency: 8,
+          productWidth: 240,
+          productTargetPx: 180,
+          applyWatermark: false
+        }
+      : {
+          concurrency: 6,
+          productWidth: 900,
+          productTargetPx: 720,
+          applyWatermark: true
+        }
+  );
 
   const pdf = new jsPDF({
     orientation: 'portrait',
@@ -411,8 +441,8 @@ export async function generateCatalogPdf({
 
   const pageWidth = 215.9;
   const pageHeight = 279.4;
-  const margin = 12;
-  const usableWidth = pageWidth - margin * 2; // 191.9 mm
+  const margin = isListLayout ? 8 : 12;
+  const usableWidth = pageWidth - margin * 2;
   const footerTopY = pageHeight - 28; // reserve 28mm at bottom on the LAST page for contact info
   const maxContentY = pageHeight - 13; // reserve 13mm at bottom on product pages for page bar only
 
@@ -693,40 +723,327 @@ export async function generateCatalogPdf({
   let lastContentBottomY = currentY;
   let renderedRowCounter = 0;
 
-  for (let groupIdx = 0; groupIdx < groups.length; groupIdx++) {
-    const group = groups[groupIdx];
-    // Ensure section header isn't orphaned at page bottom without at least 1 card row
-    if (group.title) {
-      const minNeededHeight = 9 + cardHeight;
-      if (currentY + minNeededHeight > maxContentY) {
-        pdf.addPage();
-        currentY = drawContinuationHeader();
-      } else if (groupIdx > 0) {
-        currentY += 2.5;
-      }
-      currentY = drawSectionHeader(group.title, currentY);
-      lastContentBottomY = currentY;
-    }
+  if (isListLayout) {
+    const rowHeight = 13.0;
+    const rowGap = 0.6;
+    const tableHeaderHeight = 5.8;
+    const thumbSize = 10.8;
 
-    // Render products in rows of 4
-    for (let i = 0; i < group.items.length; i += colsCount) {
-      if (currentY + cardHeight > maxContentY) {
-        pdf.addPage();
-        currentY = drawContinuationHeader();
-      }
+    const thumbColW = 13.2;
+    const codeColW = 17.5;
+    const catColW = 16.8;
+    const typeColW = 21.0;
+    const minQtyColW = isWholesaleActive ? 12.0 : 0;
+    const wholesaleColW = isWholesaleActive ? 27.0 : 0;
+    const retailColW = isRetailActive ? 25.0 : 0;
+    const nameColW = Math.max(
+      48,
+      usableWidth - thumbColW - codeColW - catColW - typeColW - minQtyColW - wholesaleColW - retailColW
+    );
 
-      const rowItems = group.items.slice(i, i + colsCount);
-      rowItems.forEach((prod, colIdx) => {
-        const cardX = margin + colIdx * (cardWidth + colGap);
-        drawProductCard(prod, cardX, currentY);
+    const thumbColX = margin;
+    const codeColX = thumbColX + thumbColW;
+    const catColX = codeColX + codeColW;
+    const nameColX = catColX + catColW;
+    const typeColX = nameColX + nameColW;
+    const minQtyColX = typeColX + typeColW;
+    const wholesaleColX = minQtyColX + minQtyColW;
+    const retailColX = wholesaleColX + wholesaleColW;
+
+    const wholesaleRightX = wholesaleColX + wholesaleColW - 1.6;
+    const retailRightX = retailColX + retailColW - 1.6;
+
+    const drawListTableHeader = (yPos: number): number => {
+      pdf.setFillColor(243, 244, 246);
+      pdf.setDrawColor(209, 213, 219);
+      pdf.setLineWidth(0.2);
+      pdf.rect(margin, yPos, usableWidth, tableHeaderHeight, 'FD');
+
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(6.5);
+      pdf.setTextColor(75, 85, 99);
+      const textY = yPos + 3.9;
+      pdf.text('FOTO', thumbColX + thumbColW / 2, textY, { align: 'center' });
+      pdf.text('CÓDIGO', codeColX + 1.3, textY);
+      pdf.text('CATEGORÍA', catColX + catColW / 2, textY, { align: 'center' });
+      pdf.text('PRODUCTO', nameColX + 1.5, textY);
+      pdf.text('TIPO', typeColX + typeColW / 2, textY, { align: 'center' });
+      if (isWholesaleActive) {
+        pdf.text('MÍN.', minQtyColX + minQtyColW / 2, textY, { align: 'center' });
+        pdf.text('MAYORISTA', wholesaleRightX, textY, { align: 'right' });
+      }
+      if (isRetailActive) {
+        pdf.text('MINORISTA', retailRightX, textY, { align: 'right' });
+      }
+      return yPos + tableHeaderHeight + 0.7;
+    };
+
+    const drawListRow = (product: Product, yPos: number, rowIndexInGroup: number) => {
+      // Subtle zebra row styling for crisp scanning
+      if (rowIndexInGroup % 2 === 1) {
+        pdf.setFillColor(249, 250, 251);
+      } else {
+        pdf.setFillColor(255, 255, 255);
+      }
+      pdf.setDrawColor(229, 231, 235);
+      pdf.setLineWidth(0.2);
+      pdf.roundedRect(margin, yPos, usableWidth, rowHeight, 1.0, 1.0, 'FD');
+
+      // Subtle vertical column guides
+      pdf.setDrawColor(238, 240, 243);
+      pdf.setLineWidth(0.15);
+      const dividers = [codeColX, catColX, nameColX, typeColX];
+      if (isWholesaleActive) {
+        dividers.push(minQtyColX, wholesaleColX);
+      }
+      if (isRetailActive) {
+        dividers.push(retailColX);
+      }
+      dividers.forEach((dx) => {
+        pdf.line(dx, yPos + 1.0, dx, yPos + rowHeight - 1.0);
       });
 
-      lastContentBottomY = currentY + cardHeight;
-      currentY += cardHeight + rowGap;
+      // 1. Thumbnail at start of row
+      const thumbX = thumbColX + 1.2;
+      const thumbY = yPos + (rowHeight - thumbSize) / 2;
+      const asset = productAssets.get(product.id);
+      if (asset) {
+        pdf.addImage(asset.dataUrl, asset.format, thumbX, thumbY, thumbSize, thumbSize, undefined, 'FAST');
+        pdf.setDrawColor(209, 213, 219);
+        pdf.setLineWidth(0.18);
+        pdf.rect(thumbX, thumbY, thumbSize, thumbSize, 'S');
+      } else {
+        pdf.setFillColor(243, 244, 246);
+        pdf.setDrawColor(229, 231, 235);
+        pdf.setLineWidth(0.18);
+        pdf.rect(thumbX, thumbY, thumbSize, thumbSize, 'FD');
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(4.9);
+        pdf.setTextColor(156, 163, 175);
+        pdf.text('Sin foto', thumbX + thumbSize / 2, thumbY + thumbSize / 2 + 0.6, { align: 'center' });
+      }
 
-      renderedRowCounter++;
-      if (renderedRowCounter % 4 === 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      // 2. Code column
+      const cleanCode = sanitizePdfText(product.code) || '-';
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(7.2);
+      pdf.setTextColor(cleanCode === '-' ? 156 : 55, cleanCode === '-' ? 163 : 65, cleanCode === '-' ? 175 : 81);
+      const codeLines = pdf.splitTextToSize(cleanCode, codeColW - 2.2);
+      const displayCode = Array.isArray(codeLines) ? codeLines[0] : codeLines;
+      pdf.text(displayCode || '-', codeColX + 1.3, yPos + rowHeight / 2 + 1.0);
+
+      // 3. Category / Classification column (in front of Product title)
+      const cls = product.classification || 'stock';
+      const catBadgeLabel = cls === 'sale' ? 'OFERTA' : cls === 'new' ? 'NUEVO' : 'STOCK';
+      const catBadgeBg: [number, number, number] =
+        cls === 'sale' ? [239, 68, 68] : cls === 'new' ? [34, 197, 94] : [229, 231, 235];
+      const catBadgeText: [number, number, number] =
+        cls === 'sale' || cls === 'new' ? [255, 255, 255] : [75, 85, 99];
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(5.5);
+      const badgeW = Math.min(catColW - 2.0, pdf.getTextWidth(catBadgeLabel) + 3.4);
+      const badgeH = 4.2;
+      const badgeX = catColX + (catColW - badgeW) / 2;
+      const badgeY = yPos + (rowHeight - badgeH) / 2;
+      pdf.setFillColor(catBadgeBg[0], catBadgeBg[1], catBadgeBg[2]);
+      pdf.roundedRect(badgeX, badgeY, badgeW, badgeH, 1.1, 1.1, 'F');
+      pdf.setTextColor(catBadgeText[0], catBadgeText[1], catBadgeText[2]);
+      pdf.text(catBadgeLabel, catColX + catColW / 2, badgeY + 2.85, { align: 'center' });
+
+      // 4. Product Name + optional Details underneath in the same wide column
+      const cleanName = sanitizePdfText(product.name) || 'Producto';
+      const rawDetails = sanitizePdfText(stripProductMetaTags(product.description || ''));
+      const boxMeta =
+        product.units_per_box && Number(product.units_per_box) > 1
+          ? `Caja: ${Number(product.units_per_box)}u`
+          : '';
+      const detailsStr = [rawDetails, boxMeta].filter(Boolean).join(' • ');
+      const innerNameW = nameColW - 3.0;
+
+      if (detailsStr) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8.3);
+        pdf.setTextColor(17, 24, 39);
+        const rawNameLines = pdf.splitTextToSize(cleanName, innerNameW);
+        let displayName = Array.isArray(rawNameLines) ? rawNameLines[0] : rawNameLines;
+        if (Array.isArray(rawNameLines) && rawNameLines.length > 1 && displayName) {
+          displayName = displayName.slice(0, Math.max(0, displayName.length - 2)) + '...';
+        }
+        pdf.text(displayName || cleanName, nameColX + 1.5, yPos + 4.8);
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(6.8);
+        pdf.setTextColor(75, 85, 99);
+        const rawDetailLines = pdf.splitTextToSize(detailsStr, innerNameW);
+        const detailLines = Array.isArray(rawDetailLines) ? rawDetailLines.slice(0, 2) : [rawDetailLines];
+        if (Array.isArray(rawDetailLines) && rawDetailLines.length > 2 && detailLines[1]) {
+          detailLines[1] = detailLines[1].slice(0, Math.max(0, detailLines[1].length - 2)) + '...';
+        }
+        pdf.text(detailLines, nameColX + 1.5, detailLines.length === 2 ? yPos + 8.1 : yPos + 9.2, {
+          lineHeightFactor: 1.15
+        });
+      } else {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8.5);
+        pdf.setTextColor(17, 24, 39);
+        const rawNameLines = pdf.splitTextToSize(cleanName, innerNameW);
+        const nameLines = Array.isArray(rawNameLines) ? rawNameLines.slice(0, 2) : [rawNameLines];
+        if (Array.isArray(rawNameLines) && rawNameLines.length > 2 && nameLines[1]) {
+          nameLines[1] = nameLines[1].slice(0, Math.max(0, nameLines[1].length - 2)) + '...';
+        }
+        if (nameLines.length === 2) {
+          pdf.text(nameLines, nameColX + 1.5, yPos + 5.2, { lineHeightFactor: 1.15 });
+        } else {
+          pdf.text(nameLines[0] || cleanName, nameColX + 1.5, yPos + rowHeight / 2 + 1.0);
+        }
+      }
+
+      // 5. Product Type column (in front of Minimum Purchase)
+      const typeObj = productTypes.find((t) => t.id === product.type_id);
+      const cleanTypeName = sanitizePdfText(typeObj?.name) || '-';
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(6.8);
+      pdf.setTextColor(cleanTypeName === '-' ? 156 : 55, cleanTypeName === '-' ? 163 : 65, cleanTypeName === '-' ? 175 : 81);
+      const rawTypeLines = pdf.splitTextToSize(cleanTypeName, typeColW - 2.0);
+      const typeLines = Array.isArray(rawTypeLines) ? rawTypeLines.slice(0, 2) : [rawTypeLines];
+      if (Array.isArray(rawTypeLines) && rawTypeLines.length > 2 && typeLines[1]) {
+        typeLines[1] = typeLines[1].slice(0, Math.max(0, typeLines[1].length - 2)) + '...';
+      }
+      if (typeLines.length === 2) {
+        pdf.text(typeLines, typeColX + typeColW / 2, yPos + 5.3, { align: 'center', lineHeightFactor: 1.15 });
+      } else {
+        pdf.text(typeLines[0] || '-', typeColX + typeColW / 2, yPos + rowHeight / 2 + 0.9, { align: 'center' });
+      }
+
+      const priceInfo = getProductPriceDisplay(product, catalog);
+
+      // 6. Minimum Purchase column (in front of Price)
+      if (isWholesaleActive) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.6);
+        pdf.setTextColor(194, 65, 12);
+        pdf.text(`${priceInfo.minQty} u`, minQtyColX + minQtyColW / 2, yPos + rowHeight / 2 + 1.0, { align: 'center' });
+      }
+
+      // 7. Wholesale Price column
+      if (priceInfo.isWholesaleActive && priceInfo.wholesaleMain) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8.1);
+        pdf.setTextColor(234, 88, 12);
+        pdf.text(
+          priceInfo.wholesaleMain,
+          wholesaleRightX,
+          priceInfo.wholesaleSecondary ? yPos + 5.3 : yPos + rowHeight / 2 + 1.0,
+          { align: 'right' }
+        );
+
+        if (priceInfo.wholesaleSecondary) {
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(6.1);
+          pdf.setTextColor(107, 114, 128);
+          pdf.text(priceInfo.wholesaleSecondary, wholesaleRightX, yPos + 9.4, { align: 'right' });
+        }
+      }
+
+      // 8. Retail Price column
+      if (priceInfo.isRetailActive && priceInfo.retailMain) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(priceInfo.isWholesaleActive ? 7.8 : 8.2);
+        if (product.classification === 'sale' && product.sale_price) {
+          pdf.setTextColor(239, 68, 68);
+        } else if (!priceInfo.isWholesaleActive) {
+          pdf.setTextColor(234, 88, 12);
+        } else {
+          pdf.setTextColor(55, 65, 81);
+        }
+        pdf.text(
+          priceInfo.retailMain,
+          retailRightX,
+          priceInfo.retailSecondary ? yPos + 5.3 : yPos + rowHeight / 2 + 1.0,
+          { align: 'right' }
+        );
+
+        if (priceInfo.retailSecondary) {
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(6.0);
+          pdf.setTextColor(156, 163, 175);
+          pdf.text(priceInfo.retailSecondary, retailRightX, yPos + 9.4, { align: 'right' });
+        }
+      }
+    };
+
+    for (let groupIdx = 0; groupIdx < groups.length; groupIdx++) {
+      const group = groups[groupIdx];
+      if (group.title) {
+        const minNeededHeight = 9 + tableHeaderHeight + 0.7 + rowHeight;
+        if (currentY + minNeededHeight > maxContentY) {
+          pdf.addPage();
+          currentY = drawContinuationHeader();
+        } else if (groupIdx > 0) {
+          currentY += 2.5;
+        }
+        currentY = drawSectionHeader(group.title, currentY);
+      } else {
+        if (currentY + tableHeaderHeight + 0.7 + rowHeight > maxContentY) {
+          pdf.addPage();
+          currentY = drawContinuationHeader();
+        }
+      }
+      currentY = drawListTableHeader(currentY);
+      lastContentBottomY = currentY;
+
+      for (let i = 0; i < group.items.length; i++) {
+        if (currentY + rowHeight > maxContentY) {
+          pdf.addPage();
+          currentY = drawContinuationHeader();
+          currentY = drawListTableHeader(currentY);
+        }
+        drawListRow(group.items[i], currentY, i);
+        lastContentBottomY = currentY + rowHeight;
+        currentY += rowHeight + rowGap;
+
+        renderedRowCounter++;
+        if (renderedRowCounter % 12 === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    }
+  } else {
+    for (let groupIdx = 0; groupIdx < groups.length; groupIdx++) {
+      const group = groups[groupIdx];
+      // Ensure section header isn't orphaned at page bottom without at least 1 card row
+      if (group.title) {
+        const minNeededHeight = 9 + cardHeight;
+        if (currentY + minNeededHeight > maxContentY) {
+          pdf.addPage();
+          currentY = drawContinuationHeader();
+        } else if (groupIdx > 0) {
+          currentY += 2.5;
+        }
+        currentY = drawSectionHeader(group.title, currentY);
+        lastContentBottomY = currentY;
+      }
+
+      // Render products in rows of 4
+      for (let i = 0; i < group.items.length; i += colsCount) {
+        if (currentY + cardHeight > maxContentY) {
+          pdf.addPage();
+          currentY = drawContinuationHeader();
+        }
+
+        const rowItems = group.items.slice(i, i + colsCount);
+        rowItems.forEach((prod, colIdx) => {
+          const cardX = margin + colIdx * (cardWidth + colGap);
+          drawProductCard(prod, cardX, currentY);
+        });
+
+        lastContentBottomY = currentY + cardHeight;
+        currentY += cardHeight + rowGap;
+
+        renderedRowCounter++;
+        if (renderedRowCounter % 4 === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
       }
     }
   }
@@ -762,7 +1079,7 @@ export async function generateCatalogPdf({
       pdf.line(margin, footerTopY, pageWidth - margin, footerTopY);
 
       const fY = footerTopY + 4;
-      const leftColWidth = 104;
+      const leftColWidth = Math.round(usableWidth * 0.54);
       const rightColX = margin + leftColWidth + 4;
       const rightColWidth = usableWidth - leftColWidth - 4;
 
@@ -856,5 +1173,5 @@ export async function generateCatalogPdf({
   }
 
   const safeSlug = (catalog.slug || cleanCatalogName).replace(/[^a-zA-Z0-9_-]/g, '_');
-  pdf.save(`Catalogo_${safeSlug}.pdf`);
+  pdf.save(isListLayout ? `Catalogo_${safeSlug}_Listado.pdf` : `Catalogo_${safeSlug}.pdf`);
 }

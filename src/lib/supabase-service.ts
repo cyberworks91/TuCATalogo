@@ -495,6 +495,7 @@ export const storageService = {
 export const authService = {
   async register(email: string, password: string, metadata: any) {
     try {
+      const cleanEmail = (email || '').trim();
       const token = useAuthStore.getState().session?.access_token;
       const res = await fetch('/api/auth/register', {
         method: 'POST',
@@ -503,48 +504,42 @@ export const authService = {
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
-          id: metadata.id,
-          email,
+          id: metadata?.id,
+          email: cleanEmail,
           password,
-          username: metadata.username,
-          full_name: metadata.full_name,
-          phone: metadata.phone,
-          role: metadata.role,
-          catalog_id: metadata.catalog_id,
-          created_by: metadata.created_by || null
+          username: typeof metadata?.username === 'string' ? metadata.username.trim() : metadata?.username,
+          full_name: typeof metadata?.full_name === 'string' ? metadata.full_name.trim() : metadata?.full_name,
+          phone: typeof metadata?.phone === 'string' ? metadata.phone.trim() : metadata?.phone,
+          role: metadata?.role,
+          catalog_id: metadata?.catalog_id,
+          created_by: metadata?.created_by || null
         })
       });
 
+      const contentType = res.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const data = isJson ? await res.json().catch(() => ({})) : {};
+
       if (res.ok) {
-        const data = await res.json();
         if (data?.user) {
           const safeUser = saveLocalProfile(data.user);
           return {
             user: { id: safeUser.id, email: safeUser.email, user_metadata: safeUser },
-            session: { user: safeUser, access_token: data.access_token }
+            session: { user: safeUser, access_token: data.access_token || undefined }
           };
         }
-      } else if (res.status !== 404) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData?.error || 'Error al registrar usuario');
+        throw new Error(data?.error || 'Respuesta inválida del servidor al registrar usuario');
       }
 
-      // Fallback when server endpoint is unavailable
-      const id = (metadata.id && String(metadata.id).trim()) 
-        ? String(metadata.id).trim() 
-        : (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'usr_' + Date.now() + '_' + Math.floor(Math.random()*100000));
-      const profile = {
-        id,
-        email,
-        username: metadata.username || email.split('@')[0],
-        full_name: metadata.full_name || metadata.username || email.split('@')[0],
-        phone: metadata.phone || '',
-        role: metadata.role || 'user',
-        catalog_id: metadata.catalog_id,
-        created_by: metadata.created_by || null
-      };
-      await dbService.updateProfile(id, profile);
-      return { user: { id, email, user_metadata: metadata } };
+      if (data?.error) {
+        throw new Error(data.error);
+      }
+
+      if (res.status === 404 || res.status === 405) {
+        throw new Error('El servicio de registro no está disponible en este servidor. Verifica la publicación de las funciones /api/auth/register.');
+      }
+
+      throw new Error('Error al registrar usuario');
     } catch (error) {
       console.warn('Register notice:', error);
       throw error;

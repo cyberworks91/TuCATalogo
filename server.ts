@@ -572,11 +572,22 @@ async function startServer() {
       if (!cleanEmail || !cleanPassword) {
         return res.status(400).json({ error: 'Correo y contraseña requeridos' });
       }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({ error: 'Correo electrónico inválido' });
+      }
 
       // Check existing user with same email
       const existing = await executeServerD1('SELECT id FROM profiles WHERE LOWER(email) = LOWER(?) LIMIT 1', [cleanEmail]);
       if (existing && existing.length > 0) {
         return res.status(409).json({ error: 'Ya existe un usuario con ese correo electrónico' });
+      }
+
+      const userId = (requestedId && String(requestedId).trim()) ? String(requestedId).trim() : crypto.randomUUID();
+      if (requestedId && String(requestedId).trim()) {
+        const existingById = await executeServerD1('SELECT id FROM profiles WHERE id = ? LIMIT 1', [userId]);
+        if (existingById && existingById.length > 0) {
+          return res.status(409).json({ error: 'Ya existe un usuario con ese identificador' });
+        }
       }
 
       const caller = verifyJwtToken(req.headers.authorization);
@@ -598,43 +609,71 @@ async function startServer() {
         finalRole = requestedRole;
       }
 
-      const userId = (requestedId && String(requestedId).trim()) ? String(requestedId).trim() : crypto.randomUUID();
       const passwordHash = bcrypt.hashSync(cleanPassword, 10);
       const cleanUsername = (typeof username === 'string' && username.trim()) ? username.trim() : cleanEmail.split('@')[0];
       const cleanFullName = (typeof full_name === 'string' && full_name.trim()) ? full_name.trim() : cleanUsername;
+      const cleanPhone = typeof phone === 'string' ? phone.trim() : '';
+      const cleanCatalogId = (typeof catalog_id === 'string' && catalog_id.trim()) ? catalog_id.trim() : null;
+      const cleanCreatedBy = (typeof created_by === 'string' && created_by.trim()) ? created_by.trim() : null;
       const nowIso = new Date().toISOString();
 
-      await executeServerD1(
-        `INSERT OR REPLACE INTO profiles (
-          id, catalog_id, username, full_name, role, phone, password_hash, email, is_active, created_at, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          userId,
-          catalog_id || null,
-          cleanUsername,
-          cleanFullName,
-          finalRole,
-          phone || '',
-          passwordHash,
-          cleanEmail,
-          1,
-          nowIso,
-          created_by || null
-        ],
-        true
-      );
+      try {
+        await executeServerD1(
+          `INSERT INTO profiles (
+            id, catalog_id, username, full_name, role, phone, password_hash, email, is_active, created_at, created_by
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            userId,
+            cleanCatalogId,
+            cleanUsername,
+            cleanFullName,
+            finalRole,
+            cleanPhone,
+            passwordHash,
+            cleanEmail,
+            1,
+            nowIso,
+            cleanCreatedBy
+          ],
+          true
+        );
+      } catch (insertErr: any) {
+        const msg = String(insertErr?.message || '');
+        if (/no\s+column\s+named\s+created_by/i.test(msg)) {
+          await executeServerD1(
+            `INSERT INTO profiles (
+              id, catalog_id, username, full_name, role, phone, password_hash, email, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              userId,
+              cleanCatalogId,
+              cleanUsername,
+              cleanFullName,
+              finalRole,
+              cleanPhone,
+              passwordHash,
+              cleanEmail,
+              1,
+              nowIso
+            ],
+            true
+          );
+        } else {
+          throw insertErr;
+        }
+      }
 
       const newProfile = {
         id: userId,
-        catalog_id: catalog_id || null,
+        catalog_id: cleanCatalogId,
         username: cleanUsername,
         full_name: cleanFullName,
         role: finalRole,
-        phone: phone || '',
+        phone: cleanPhone,
         email: cleanEmail,
         is_active: 1,
         created_at: nowIso,
-        created_by: created_by || null
+        created_by: cleanCreatedBy
       };
 
       const token = jwt.sign(
